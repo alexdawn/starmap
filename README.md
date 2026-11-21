@@ -30,9 +30,15 @@ npm run data:fetch && npm run data:build-small   # HYGLike subset, 20 pc
 Drag to orbit, scroll/pinch to zoom, click a star inside the radar to focus it.
 `S`/`Home` return to Sol, `H` hides the options, `/` focuses search. `#Sirius` in the URL deep-links a star.
 
-Routing: focus a star → **Route from here**, focus another → **Route to here**. Jumps are limited by
-*Max jump* and may not pass within *Star clearance* of any other visible system (Options → Routing).
-`#route=Sol>Procyon` in the URL deep-links a route.
+Routing: you have a **current location** (starts at Sol, remembered per browser). Clicking a star focuses
+it and plots a route from your location to it; **double-click** (or `M` / *Move here*) moves your location
+there, and finishing a fly-through moves you to the destination. Jumps are limited by *Max jump* and may
+not pass within a star's gravity well (*Star clearance*, scaled by mass, capped at 45% of a jump). Routes
+are computed in a Web Worker. `#route=Sol>Procyon` puts you at Sol looking at Procyon.
+
+Clusters inside the map (Hyades, Coma Berenices, Ursa Major moving group) are ringed and labelled; notable
+objects beyond 100 pc (Pleiades, nearest neutron star and black hole, Orion Nebula…) are shown as
+direction markers at the map edge. Toggle both under Options → Display.
 
 Any option can be preset in the query string, e.g. `?visibleRadius=100&radarRadius=15&disk=false`.
 `O` toggles all overlays.

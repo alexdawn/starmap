@@ -4,7 +4,9 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import GUI, { type Controller } from 'lil-gui';
-import { findRoute, type RouteOutcome } from './route';
+import type { RouteOutcome } from './route';
+import { Router } from './router';
+import { FEATURES, FeatureRings, featurePosition } from './features';
 import { loadStars, luminosity, starPosition, type StarData } from './data';
 import { StarField } from './stars';
 import { Radar } from './radar';
@@ -25,6 +27,7 @@ const loreEl = document.getElementById('lore') as HTMLDivElement;
 const hudEl = document.getElementById('flight-hud') as HTMLDivElement;
 const toastEl = document.getElementById('toast') as HTMLDivElement;
 const ROUTE_COLOR = 0xffb347;
+const LOCATION_KEY = 'starmap.location.v1';
 const loadingEl = document.getElementById('loading') as HTMLDivElement;
 
 async function start(): Promise<void> {
@@ -63,8 +66,11 @@ class StarMap {
   private radarSpecs: (LabelSpec & { local: THREE.Vector3 })[] = [];
 
   // Routing (system indices; -1 = unset)
-  private routeFrom = -1;
-  private routeTo = -1;
+  private location = 0; // system index of the player's current location
+  private routePending = false;
+  private readonly router: Router;
+  private readonly featureRings = new FeatureRings(FEATURES);
+  private featureSpecs: (LabelSpec & { far: boolean })[] = [];
   private routeOutcome: RouteOutcome | null = null;
   private routeSpecs: LabelSpec[] = [];
   private routeStars = new Set<number>(); // primaries on the route, always pickable
@@ -110,8 +116,16 @@ class StarMap {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 5000);
 
     this.stars = new StarField(data);
+    this.router = new Router(data);
+    this.location = data.system[0];
+    try {
+      const saved = localStorage.getItem(LOCATION_KEY);
+      const i = saved ? data.findStar(saved) : -1;
+      if (i >= 0) this.location = data.system[i];
+    } catch { /* no storage */ }
+    this.buildFeatureSpecs();
     this.streaks = new Streaks(data);
-    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh);
+    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group);
 
     starPosition(data, 0, this.solPos);
     const solGeo = new THREE.BufferGeometry();
@@ -153,7 +167,7 @@ class StarMap {
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.updateInfo();
-    this.renderRoutePanel();
+    this.computeRoute();
     this.bindLoreDrop();
     void this.initLore();
     this.focusFromHash(true);
@@ -170,6 +184,7 @@ class StarMap {
     this.candidatesDirty = true;
     this.markersDirty = true;
     this.hover = -1;
+    this.computeRoute();
     this.updateInfo();
   }
 
@@ -183,10 +198,9 @@ class StarMap {
     if (hash.startsWith('route=')) {
       const [a, b] = hash.slice(6).split('>').map(find);
       if (a === undefined || b === undefined || a < 0 || b < 0) return;
-      this.routeFrom = this.data.system[a];
-      this.routeTo = this.data.system[b];
-      this.computeRoute();
-      name = this.data.name(a).toLowerCase();
+      // A route link puts you at A, looking at B.
+      this.location = this.data.system[a];
+      name = this.data.name(b).toLowerCase();
       // `?fly` autoplays the fly-through (shareable "watch the trip" links).
       if (new URLSearchParams(location.search).has('fly')) requestAnimationFrame(() => this.startFlight());
     }
@@ -305,7 +319,7 @@ class StarMap {
           star,
           world: p.clone(),
           text: (isFocus && sys.members.length > 1 && !this.lore?.entries.get(si)?.name ? d.name(this.focus) : this.sysName(si)) + (isFocus ? '' : multi),
-          sub: isFocus ? (sys.members.length > 1 ? this.sysName(si) + multi : undefined) : formatDistance(dist, s.units),
+          sub: isFocus ? (sys.members.length > 1 ? this.sysName(si) + multi : undefined) : s.labelDistances ? formatDistance(dist, s.units) : undefined,
           cls: isFocus ? 'star focus' : 'star',
         },
       });
@@ -313,6 +327,28 @@ class StarMap {
     items.sort((a, b) => a.appMag - b.appMag);
     this.starSpecs = items.map((i) => i.spec);
     this.buildLoreSpecs();
+  }
+
+  /** Labels for clusters (at their centre) and distant landmarks (direction markers at the map edge). */
+  private buildFeatureSpecs(): void {
+    const s = this.settings;
+    const sol = this.solPos;
+    const edge = this.data.maxDist * 0.98;
+    this.featureSpecs = FEATURES.map((f, k) => {
+      const pos = featurePosition(f);
+      const far = f.dist > this.data.maxDist;
+      if (far) pos.sub(sol).setLength(edge).add(sol);
+      return {
+        key: `feature-${k}`,
+        world: pos,
+        text: far ? `${f.name} ➚` : f.name,
+        sub: `${f.kind} · ${formatDistance(f.dist, s.units)}${far ? ' (beyond map)' : ''}`,
+        cls: far ? 'feature far' : 'feature',
+        fixed: true,
+        centred: true,
+        far,
+      };
+    });
   }
 
   /** Display name for a system: the lore rename if any, else the catalogue name. */
@@ -336,7 +372,7 @@ class StarMap {
         star,
         world: pos,
         text: this.sysName(e.system),
-        sub: d.system[this.focus] === e.system ? undefined : formatDistance(pos.distanceTo(focusPos), this.settings.units),
+        sub: d.system[this.focus] === e.system || !this.settings.labelDistances ? undefined : formatDistance(pos.distanceTo(focusPos), this.settings.units),
         cls: 'star lore',
         color: entryColor(pack, e),
         fixed: true,
@@ -367,14 +403,19 @@ class StarMap {
         loreSpecs.push(spec);
       }
     }
-    const specs: LabelSpec[] = [...(s.overlays && s.disk ? this.radarSpecs : []), ...this.routeSpecs, ...loreSpecs];
+    const featureSpecs = this.featureSpecs.filter((f) => (f.far ? s.landmarks : s.features));
+    const specs: LabelSpec[] = [...(s.overlays && s.disk ? this.radarSpecs : []), ...this.routeSpecs, ...loreSpecs, ...featureSpecs];
+    this.featureRings.group.visible = s.features;
+    this.featureRings.face(this.camera);
     const starSpecs = this.starSpecs.filter((x) => {
       const sys = d.system[x.star];
       if (loreSys.has(sys)) return false;
       return x.star === this.focus || (s.overlays && !onRoute.has(sys) && !(showSol && sys === solSys));
     });
     if (showSol && !onRoute.has(solSys)) {
-      this.solSpec.sub = formatDistance(this.solPos.distanceTo(starPosition(d, this.focus, this.tmp2)), s.units);
+      const solDist = formatDistance(this.solPos.distanceTo(starPosition(d, this.focus, this.tmp2)), s.units);
+      this.solSpec.sub = s.labelDistances ? solDist : undefined;
+      this.solPointer.dataset.dist = solDist;
       specs.push(this.solSpec);
     }
     this.labels.update([...specs, ...starSpecs], this.camera, this.width, this.height, s.maxLabels);
@@ -403,7 +444,7 @@ class StarMap {
     el.style.display = '';
     el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
     (el.firstElementChild as HTMLElement).style.transform = `rotate(${angle.toFixed(3)}rad)`;
-    (el.lastElementChild as HTMLElement).textContent = `Sol ${this.solSpec.sub ?? ''}`;
+    (el.lastElementChild as HTMLElement).textContent = `Sol ${el.dataset.dist ?? ''}`;
   }
 
   private makeRing(cls: string): HTMLDivElement {
@@ -474,6 +515,13 @@ class StarMap {
       canvas.style.cursor = this.hover >= 0 ? 'pointer' : '';
     });
     canvas.addEventListener('pointerleave', () => { this.hover = -1; });
+    // Double-click: move the current location there (the first click already focused it).
+    canvas.addEventListener('dblclick', (e) => {
+      const hit = this.pick(e.clientX, e.clientY, 14);
+      const target = hit >= 0 ? hit : this.focus;
+      if (hit >= 0 && hit !== this.focus) this.focusOn(hit);
+      this.setLocation(this.data.system[target]);
+    });
   }
 
   private bindKeys(): void {
@@ -488,6 +536,7 @@ class StarMap {
         this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
       }
       if (e.key === 'Home' || e.key === 's' || e.key === 'S') this.focusOn(0);
+      if (e.key === 'm' || e.key === 'M') this.setLocation(this.data.system[this.focus]);
       if (e.key === '/') {
         e.preventDefault();
         (document.getElementById('search-input') as HTMLInputElement).focus();
@@ -574,7 +623,10 @@ class StarMap {
     display.add(s, 'luminosity').name('Size by luminosity');
     display.add(s, 'starSize', 0.2, 4, 0.05).name('Star size');
     display.add(s, 'nearFade', 0, 1, 0.01).name('Near-camera fade');
-    display.add(s, 'units', { Parsecs: 'pc', 'Light years': 'ly' }).name('Units').onChange(() => { radar(); labels(); this.updateInfo(); this.computeRoute(); });
+    display.add(s, 'units', { Parsecs: 'pc', 'Light years': 'ly' }).name('Units').onChange(() => { radar(); labels(); this.updateInfo(); this.buildFeatureSpecs(); this.applyRoute(); });
+    display.add(s, 'labelDistances').name('Distances on labels').onChange(() => { labels(); this.applyRoute(); });
+    display.add(s, 'features').name('Clusters');
+    display.add(s, 'landmarks').name('Distant landmarks');
 
     const range = gui.addFolder('Range (pc)');
     // "Scale all" multiplies each range's base value, so ratios survive and moving it back undoes it
@@ -621,7 +673,8 @@ class StarMap {
     rt.add(s, 'clearance', 0, 2, 0.05).name('Star clearance (pc)').onFinishChange(reroute);
     rt.add(s, 'clearanceScale', { 'Scale with mass': 'mass', 'Scale with √mass': 'sqrt', 'Same for all': 'none' }).name('Clearance').onChange(reroute);
     rt.add(s, 'prefer', { 'Shortest distance': 'distance', 'Fewest jumps': 'jumps' }).name('Prefer').onChange(reroute);
-    rt.add({ clear: () => this.clearRoute() }, 'clear').name('Clear route');
+    rt.add(s, 'autoRoute').name('Plot route to focus').onChange(reroute);
+    rt.add({ move: () => this.setLocation(this.data.system[this.focus]) }, 'move').name('Move here (M / double-click)');
 
     const fly = gui.addFolder('Fly-through');
     fly.add({ go: () => this.startFlight() }, 'go').name('▶ Fly route (F)');
@@ -634,13 +687,14 @@ class StarMap {
 
     const lore = gui.addFolder('Lore');
     lore.add(s, 'loreHighlights').name('Highlight lore systems');
+    lore.add({ help: () => (document.getElementById('lore-help') as HTMLDialogElement).showModal() }, 'help').name('Lore format help…');
     lore.add({ load: () => this.pickLoreFile() }, 'load').name('Load lore file…');
     lore.add({ tpl: () => this.downloadTemplate() }, 'tpl').name('Download template');
     lore.add({ clear: () => this.clearLoadedLore() }, 'clear').name('Clear loaded lore');
     lore.close();
 
     gui.add({ sol: () => this.focusOn(0) }, 'sol').name('Return to Sol (S)');
-    if (window.innerWidth < 700) gui.close();
+    gui.close(); // start minimised
     return gui;
   }
 
@@ -659,6 +713,7 @@ class StarMap {
     rows.push(['Abs. magnitude', d.absmag[i].toFixed(2)]);
     rows.push(['Luminosity', `${L < 0.01 ? L.toExponential(1) : L.toPrecision(3)} L☉`]);
     if (i !== 0) rows.push(['From Sol', formatDistance(fromSol, s.units)]);
+    if (this.location === d.system[i]) rows.push(['Location', 'You are here']);
 
     infoEl.replaceChildren();
     const entry = this.lore?.entries.get(d.system[i]);
@@ -685,8 +740,7 @@ class StarMap {
     };
     if (i !== 0) button('Return to Sol', () => this.focusOn(0));
     const sysIdx = d.system[i];
-    if (this.routeFrom !== sysIdx) button('Route from here', () => this.setRouteEnd('from', sysIdx));
-    if (this.routeTo !== sysIdx) button('Route to here', () => this.setRouteEnd('to', sysIdx));
+    if (this.location !== sysIdx) button('Move here', () => this.setLocation(sysIdx));
     infoEl.appendChild(buttons);
     this.renderLorePanel();
   }
@@ -849,8 +903,10 @@ class StarMap {
 
     // Settle into orbit around where we stopped, looking the way we were flying.
     const d = this.data;
+    // Arriving (or stopping part-way) moves the current location to the last system reached.
     const sys = this.flightSystems[arrived ? this.flightSystems.length - 1 : leg];
     this.focus = d.systems[sys].primary;
+    this.setLocation(sys);
     starPosition(d, this.focus, this.center);
     this.controls.target.copy(this.center);
     const back = dir.multiplyScalar(-1).add(new THREE.Vector3(0, 0.5, 0)).normalize();
@@ -926,28 +982,45 @@ class StarMap {
     set(timeEl, `At ${cruise.toFixed(3)}c: leg ${legYears.toFixed(1)} y (ship ${(legYears / gamma(cruise)).toFixed(1)} y) · route ${totalYears.toFixed(1)} y (ship ${(totalYears / gamma(cruise)).toFixed(1)} y)`);
   }
 
-  // ---------------------------------------------------------------- routing
+  // ---------------------------------------------------------------- location & routing
 
-  private setRouteEnd(end: 'from' | 'to', sys: number): void {
-    if (end === 'from') this.routeFrom = sys;
-    else this.routeTo = sys;
+  /** Move the player's current location (persisted per browser). */
+  private setLocation(sys: number): void {
+    this.location = sys;
+    try { localStorage.setItem(LOCATION_KEY, this.data.name(this.data.systems[sys].primary)); } catch { /* no storage */ }
     this.computeRoute();
     this.updateInfo();
   }
 
-  private clearRoute(): void {
-    this.routeFrom = this.routeTo = -1;
-    this.computeRoute();
-    this.updateInfo();
+  private routeOptions() {
+    const s = this.settings;
+    return { maxJump: s.maxJump, clearance: s.clearance, scale: s.clearanceScale, prefer: s.prefer };
   }
 
+  /** Route from the current location to the focused system, computed in the worker. */
   private computeRoute(): void {
+    const from = this.location;
+    const to = this.data.system[this.focus];
+    if (!this.settings.autoRoute || from === to) {
+      this.routeOutcome = null;
+      this.routePending = false;
+      this.applyRoute();
+      return;
+    }
+    this.routePending = true;
+    this.renderRoutePanel();
+    void this.router.route(from, to, this.routeOptions()).then((outcome) => {
+      if (!outcome) return; // superseded by a newer request
+      this.routeOutcome = outcome;
+      this.routePending = false;
+      this.applyRoute();
+    });
+  }
+
+  /** Rebuild the route line, waypoint labels and panel from routeOutcome. */
+  private applyRoute(): void {
     const s = this.settings;
     const d = this.data;
-    this.routeOutcome = this.routeFrom >= 0 && this.routeTo >= 0
-      ? findRoute(d, this.routeFrom, this.routeTo, { maxJump: s.maxJump, clearance: s.clearance, scale: s.clearanceScale, prefer: s.prefer })
-      : null;
-
     if (this.routeLine) {
       this.scene.remove(this.routeLine);
       this.routeLine.geometry.dispose();
@@ -955,29 +1028,27 @@ class StarMap {
     }
     this.routeSpecs = [];
     this.routeStars.clear();
-    // Endpoints are labelled even before a route exists.
-    const ends = [this.routeFrom, this.routeTo].filter((x) => x >= 0);
-    const systems = this.routeOutcome?.ok ? this.routeOutcome.route.systems : ends;
-    const legs = this.routeOutcome?.ok ? this.routeOutcome.route.legs : [];
+    // The current location is always labelled, with or without a route.
+    const route = this.routeOutcome?.ok ? this.routeOutcome.route : null;
+    const systems = route ? route.systems : [this.location];
     const pts: number[] = [];
     systems.forEach((sys, k) => {
       const star = d.systems[sys].primary;
       const pos = starPosition(d, star, new THREE.Vector3());
       pts.push(pos.x, pos.y, pos.z);
       this.routeStars.add(star);
-      const isStart = sys === this.routeFrom && k === 0;
-      const isEnd = sys === this.routeTo && (k === systems.length - 1);
+      const leg = route && k > 0 ? `${k}${s.labelDistances ? `: +${formatDistance(route.legs[k - 1], s.units)}` : ''}` : '';
       this.routeSpecs.push({
         key: `route-${sys}`,
         world: pos,
         text: this.sysName(sys),
-        sub: isStart ? 'start' : k > 0 && legs.length ? `${isEnd ? 'end · ' : ''}${k}: +${formatDistance(legs[k - 1], s.units)}` : isEnd ? 'end' : undefined,
-        cls: 'star route',
+        sub: k === 0 ? 'you are here' : leg,
+        cls: k === 0 ? 'star route location' : 'star route',
         fixed: true,
         centred: false,
       });
     });
-    if (this.routeOutcome?.ok && pts.length >= 6) {
+    if (route && pts.length >= 6) {
       const g = new LineGeometry();
       g.setPositions(pts);
       this.routeLine = new Line2(g, this.routeMat);
@@ -993,37 +1064,30 @@ class StarMap {
     const d = this.data;
     const s = this.settings;
     routeEl.replaceChildren();
-    routeEl.hidden = this.routeFrom < 0 && this.routeTo < 0;
-    if (routeEl.hidden) return;
+    routeEl.hidden = false;
 
     const h = document.createElement('h3');
     h.textContent = 'Route';
-    const x = document.createElement('button');
-    x.className = 'close';
-    x.title = 'Clear route';
-    x.textContent = '×';
-    x.addEventListener('click', () => this.clearRoute());
-    h.appendChild(x);
     routeEl.appendChild(h);
-
     const line = (text: string, cls = '') => {
       const p = document.createElement('p');
       p.className = cls;
       p.textContent = text;
       routeEl.appendChild(p);
     };
-    const name = (sys: number) => (sys >= 0 ? this.sysName(sys) : '—');
-    line(`${name(this.routeFrom)} → ${name(this.routeTo)}`, 'ends');
-
+    const here = this.sysName(this.location);
+    const target = d.system[this.focus];
+    if (target === this.location) {
+      line(`You are at ${here}.`, 'ends');
+      line('Click a star to plot a route; double-click it (or “Move here”) to relocate.', 'hint');
+      return;
+    }
+    line(`${here} → ${this.sysName(target)}`, 'ends');
+    if (!s.autoRoute) { line('Route plotting is off (Options → Routing).', 'hint'); return; }
+    if (this.routePending) { line('Plotting route…', 'hint'); return; }
     const o = this.routeOutcome;
-    if (!o) {
-      line(this.routeFrom < 0 ? "Focus a star and choose 'Route from here'." : "Focus a star and choose 'Route to here'.", 'hint');
-      return;
-    }
-    if (!o.ok) {
-      line(o.reason, 'error');
-      return;
-    }
+    if (!o) return;
+    if (!o.ok) { line(o.reason, 'error'); return; }
     const r = o.route;
     line(`${r.legs.length} jump${r.legs.length === 1 ? '' : 's'} · ${formatDistance(r.total, s.units)} · longest ${formatDistance(Math.max(...r.legs), s.units)}`, 'summary');
     const ol = document.createElement('ol');

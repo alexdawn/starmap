@@ -14,6 +14,9 @@ export interface Settings {
   starSize: number;
   nearFade: number; // 0 = off, 1 = fade everything between camera and focus
   units: Units;
+  labelDistances: boolean; // distance suffix on star labels
+  features: boolean; // clusters inside the map
+  landmarks: boolean; // notable objects beyond the map edge
   // Range (all in parsecs)
   visibleRadius: number;
   radarRadius: number;
@@ -39,6 +42,7 @@ export interface Settings {
   streaks: boolean;
   streakLength: number;
   // Routing
+  autoRoute: boolean; // plot a route from the current location to the focus
   maxJump: number; // pc
   clearance: number; // pc, for a 1 M☉ system when scaled
   clearanceScale: ClearanceScale;
@@ -56,6 +60,9 @@ export function defaultSettings(maxDist: number): Settings {
     starSize: 1,
     nearFade: 0.5,
     units: 'pc',
+    labelDistances: false,
+    features: true,
+    landmarks: true,
     visibleRadius: Math.min(maxDist, 20),
     radarRadius: 5,
     labelRadius: 5,
@@ -76,6 +83,7 @@ export function defaultSettings(maxDist: number): Settings {
     doppler: true,
     streaks: true,
     streakLength: 1,
+    autoRoute: true,
     maxJump: 2.5,
     clearance: 0.3,
     clearanceScale: 'mass',

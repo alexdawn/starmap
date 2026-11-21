@@ -22,6 +22,39 @@
       <div id="flight-hud" class="panel" hidden></div>
       <div id="toast" class="panel"></div>
       <div id="loading">Loading stars…</div>
+      <dialog id="lore-help" class="panel">
+        <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+        <h2>Lore files</h2>
+        <p>One Markdown (<code>.md</code>) file holds a whole campaign. Load it from <b>Options → Lore</b>,
+          drag it onto the map, or ship it as <code>public/lore/lore.md</code>.</p>
+        <pre><code>title: The Outer Reach
+tag capital: #ffd166
+tag danger: #ef476f
+
+# Alpha Centauri
+name: Centauri Reach
+tags: capital, shipyard
+
+The first colony. **Bold**, *italic*,
+[links](https://example.com), lists…</code></pre>
+        <h3>Structure</h3>
+        <ul>
+          <li><b>Preamble</b> (before the first heading, optional): <code>title:</code> and <code>tag &lt;name&gt;: &lt;colour&gt;</code>.</li>
+          <li><b><code># Name</code></b> starts a system. Use any star or system name from the map (search to check),
+            or a Gaia id such as <code># Gaia DR3 1234567890</code>. Unmatched headings are listed when the file loads.</li>
+          <li><b><code>name:</code></b> renames the system everywhere (labels, search, routes).</li>
+          <li><b><code>tags:</code></b> comma-separated. The first tag's colour is the highlight; unlisted tags get a colour automatically.</li>
+        </ul>
+        <h3>Body Markdown</h3>
+        <ul>
+          <li>Paragraphs, <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, <code>&gt; quotes</code></li>
+          <li>Lists (<code>-</code> or <code>1.</code>), sub-headings (<code>##</code>, <code>###</code>), tables</li>
+          <li>Links open in a new tab; images via <code>![alt](https://…)</code></li>
+          <li>Scripts and embedded HTML are stripped for safety.</li>
+        </ul>
+        <p class="hint">Highlighted systems are always labelled within the visible-stars radius and ignore the magnitude filter.
+          <b>Download template</b> gives you a starter file for the stars around your focus.</p>
+      </dialog>
       <div id="credits">
         Star data (CC BY-SA 4.0): <a href="https://codeberg.org/astronexus/athyg" target="_blank" rel="noopener">AT-HYG</a>
         by David Nash, merged with GCNS (Smart+ 2021) &amp; CNS5 (Golovin+ 2023) via

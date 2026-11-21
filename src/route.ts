@@ -1,4 +1,11 @@
-import { luminosity, type StarData } from './data';
+import { luminosity } from './data';
+
+/** The subset of StarData routing needs (so it can run in a worker). */
+export interface RouteData {
+  positions: Float32Array;
+  absmag: Float32Array;
+  systems: { primary: number; members: number[] }[];
+}
 import type { ClearanceScale, RoutePreference } from './settings';
 
 export interface RouteOptions {
@@ -14,7 +21,7 @@ export function starMass(absmag: number): number {
 }
 
 /** Clearance radius (pc) around each system: base × mass (or √mass), mass summed over members. */
-export function systemClearances(data: StarData, base: number, scale: ClearanceScale): Float32Array {
+export function systemClearances(data: RouteData, base: number, scale: ClearanceScale): Float32Array {
   const out = new Float32Array(data.systems.length);
   data.systems.forEach((sys, s) => {
     if (scale === 'none') { out[s] = base; return; }
@@ -78,7 +85,7 @@ class MinHeap {
  * "don't jump through a gravity well" trope. Bright, massive stars have bigger wells, so routes
  * tend to stop at them rather than pass by.
  */
-export function findRoute(data: StarData, from: number, to: number, opt: RouteOptions): RouteOutcome {
+export function findRoute(data: RouteData, from: number, to: number, opt: RouteOptions): RouteOutcome {
   if (from === to || from < 0 || to < 0 || from >= data.systems.length || to >= data.systems.length) {
     if (from !== to) return { ok: false, reason: 'Unknown start or destination.' };
   }
