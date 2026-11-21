@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Local Star Map</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene"></canvas>
+      <div id="labels"></div>
+      <div id="side">
+        <div id="info" class="panel"></div>
+        <div id="route" class="panel" hidden></div>
+        <div id="lore" class="panel" hidden></div>
+      </div>
+      <div id="search" class="panel">
+        <input id="search-input" type="search" placeholder="Search stars…" autocomplete="off" spellcheck="false" />
+        <ul id="search-results"></ul>
+      </div>
+      <div id="flight-hud" class="panel" hidden></div>
+      <div id="toast" class="panel"></div>
+      <div id="loading">Loading stars…</div>
+      <div id="credits">
+        Star data (CC BY-SA 4.0): <a href="https://codeberg.org/astronexus/athyg" target="_blank" rel="noopener">AT-HYG</a>
+        by David Nash, merged with GCNS (Smart+ 2021) &amp; CNS5 (Golovin+ 2023) via
+        <a href="https://doi.org/10.26093/cds/vizier" target="_blank" rel="noopener">VizieR, CDS</a>.
+        Uses data from ESA <a href="https://www.cosmos.esa.int/gaia" target="_blank" rel="noopener">Gaia</a>, processed by
+        <a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium" target="_blank" rel="noopener">DPAC</a>; also Hipparcos &amp; Tycho-2.
+      </div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

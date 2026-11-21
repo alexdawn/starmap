@@ -1,0 +1,99 @@
+export type Units = 'pc' | 'ly';
+export type CompassMode = 'names' | 'degrees' | 'off';
+export type RadialMode = 'off' | 'plane' | 'direct';
+export type RoutePreference = 'distance' | 'jumps';
+export type ClearanceScale = 'none' | 'sqrt' | 'mass';
+
+export interface Settings {
+  // Master toggles
+  overlays: boolean; // disk, stems, star disks, radial lines and star labels
+  showSol: boolean; // always draw/label Sol, with a line and off-screen pointer to it
+  // Display
+  colour: boolean;
+  luminosity: boolean;
+  starSize: number;
+  nearFade: number; // 0 = off, 1 = fade everything between camera and focus
+  units: Units;
+  // Range (all in parsecs)
+  visibleRadius: number;
+  radarRadius: number;
+  labelRadius: number;
+  maxLabels: number;
+  magLimit: number; // hide stars with absolute magnitude fainter than this
+  // Radar
+  disk: boolean;
+  rings: boolean;
+  ringLabels: boolean;
+  compass: CompassMode;
+  stems: boolean;
+  disks: boolean;
+  diskSize: number;
+  radial: RadialMode;
+  // Lore
+  loreHighlights: boolean;
+  // Fly-through
+  flyBeta: number; // cruise speed as a fraction of c (drives the relativistic effects)
+  flyLegSeconds: number; // animation pacing per leg
+  aberration: boolean;
+  doppler: boolean;
+  streaks: boolean;
+  streakLength: number;
+  // Routing
+  maxJump: number; // pc
+  clearance: number; // pc, for a 1 M☉ system when scaled
+  clearanceScale: ClearanceScale;
+  prefer: RoutePreference;
+}
+
+export const PC_TO_LY = 3.26156;
+
+export function defaultSettings(maxDist: number): Settings {
+  return {
+    overlays: true,
+    showSol: true,
+    colour: true,
+    luminosity: true,
+    starSize: 1,
+    nearFade: 0.5,
+    units: 'pc',
+    visibleRadius: Math.min(maxDist, 20),
+    radarRadius: 5,
+    labelRadius: 5,
+    maxLabels: 40,
+    magLimit: 20,
+    disk: true,
+    rings: true,
+    ringLabels: true,
+    compass: 'names',
+    stems: true,
+    disks: true,
+    diskSize: 1,
+    radial: 'off',
+    loreHighlights: true,
+    flyBeta: 0.9,
+    flyLegSeconds: 3,
+    aberration: true,
+    doppler: true,
+    streaks: true,
+    streakLength: 1,
+    maxJump: 2.5,
+    clearance: 0.3,
+    clearanceScale: 'mass',
+    prefer: 'distance',
+  };
+}
+
+export function formatDistance(pc: number, units: Units): string {
+  const v = units === 'ly' ? pc * PC_TO_LY : pc;
+  const digits = v < 10 ? 2 : v < 100 ? 1 : 0;
+  return `${v.toFixed(digits)} ${units}`;
+}
+
+/** JS mirror of the star shader's near-camera fade so labels and picking agree with what is drawn. */
+export function nearAlpha(depth: number, camDist: number, nearFade: number): number {
+  const t = camDist * nearFade;
+  if (t <= 0) return 1;
+  const e0 = t * 0.35;
+  const x = Math.min(1, Math.max(0, (depth - e0) / (t - e0)));
+  return x * x * (3 - 2 * x);
+}

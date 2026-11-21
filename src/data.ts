@@ -1,0 +1,137 @@
+import * as THREE from 'three';
+
+/** A star system: several stars within 0.1 pc of each other, or a single star. */
+export class StarSystem {
+  constructor(
+    private readonly ownName: string | null, // null = use the primary star's name
+    readonly primary: number, // index of the brightest member
+    readonly members: number[],
+    private readonly nameOf: (i: number) => string,
+  ) {}
+
+  get name(): string {
+    return this.ownName ?? this.nameOf(this.primary);
+  }
+}
+
+export const enum StarKind {
+  Star = 0,
+  WhiteDwarf = 1,
+  BrownDwarf = 2,
+}
+
+export interface StarData {
+  count: number;
+  maxDist: number;
+  nNamed: number; // stars [0, nNamed) have stored names; the rest are named by their Gaia DR3 id
+  positions: Float32Array; // xyz per star, parsecs, three.js axes (galactic plane = XZ)
+  absmag: Float32Array;
+  colors: Float32Array; // rgb per star, 0..1
+  kind: Uint8Array; // StarKind
+  system: Uint32Array; // system index per star
+  systems: StarSystem[];
+  name(i: number): string;
+  spect(i: number): string;
+  /** Star index for an exact (case-insensitive) star or system name, or -1. */
+  findStar(name: string): number;
+  /** All Gaia-only names, built on first use (for search). */
+  gaiaNames(): string[];
+}
+
+interface StarsMeta {
+  version: number;
+  count: number;
+  nNamed: number;
+  maxDist: number;
+  names: string[];
+  spect: string[];
+  systems: [string | null, number, number[]][];
+}
+
+async function fetchOk(url: string): Promise<Response> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to load ${url}: ${res.status}`);
+  return res;
+}
+
+const align8 = (x: number) => (x + 7) & ~7;
+
+/** Loads the v2 dataset written by tools/build_stars.py (see its docstring for the layout). */
+export async function loadStars(): Promise<StarData> {
+  const [bin, meta] = await Promise.all([
+    fetchOk('./data/stars.bin').then((r) => r.arrayBuffer()),
+    fetchOk('./data/stars.json').then((r) => r.json() as Promise<StarsMeta>),
+  ]);
+  const head = new DataView(bin, 0, 16);
+  const magic = String.fromCharCode(...new Uint8Array(bin, 0, 4));
+  const n = head.getUint32(4, true);
+  const nNamed = head.getUint32(8, true);
+  if (magic !== 'STR2' || meta.version !== 2 || n !== meta.count || nNamed !== meta.nNamed) {
+    throw new Error('stars.bin / stars.json are missing, mismatched or an old format; rebuild with tools/build_stars.py');
+  }
+
+  let off = 16;
+  const positions = new Float32Array(bin.slice(off, off + n * 12));
+  off = align8(off + n * 12);
+  const mag16 = new Int16Array(bin, off, n);
+  off = align8(off + n * 2);
+  const rgb8 = new Uint8Array(bin, off, n * 3);
+  const kind = new Uint8Array(bin.slice(off + n * 3, off + n * 4));
+  off = align8(off + n * 4);
+  const gaia = new BigUint64Array(bin, off, n - nNamed);
+
+  const absmag = new Float32Array(n);
+  for (let i = 0; i < n; i++) absmag[i] = mag16[i] / 100;
+  const colors = new Float32Array(n * 3);
+  for (let i = 0; i < n * 3; i++) colors[i] = rgb8[i] / 255;
+
+  const name = (i: number) => (i < nNamed ? meta.names[i] : `Gaia DR3 ${gaia[i - nNamed]}`);
+  const spect = (i: number) => (i < nNamed ? meta.spect[i] : '');
+
+  // Multi-star systems come from the file; every other star is its own system.
+  const system = new Uint32Array(n).fill(0xffffffff);
+  const systems: StarSystem[] = [];
+  for (const [sysName, primary, members] of meta.systems) {
+    for (const i of members) system[i] = systems.length;
+    systems.push(new StarSystem(sysName, primary, members, name));
+  }
+  for (let i = 0; i < n; i++) {
+    if (system[i] === 0xffffffff) {
+      system[i] = systems.length;
+      systems.push(new StarSystem(null, i, [i], name));
+    }
+  }
+
+  // Name lookup: stored names and multi-star system names (Gaia ids are parsed on demand).
+  const byName = new Map<string, number>();
+  meta.names.forEach((nm, i) => { if (!byName.has(nm.toLowerCase())) byName.set(nm.toLowerCase(), i); });
+  for (const sys of systems) {
+    if (sys.members.length > 1 && !byName.has(sys.name.toLowerCase())) byName.set(sys.name.toLowerCase(), sys.primary);
+  }
+  const findStar = (q: string): number => {
+    const key = q.trim().toLowerCase();
+    const hit = byName.get(key);
+    if (hit !== undefined) return hit;
+    const m = key.match(/^(?:gaia(?: dr3)?\s*)?(\d{6,})$/);
+    if (m) {
+      const id = BigInt(m[1]);
+      for (let k = 0; k < gaia.length; k++) if (gaia[k] === id) return nNamed + k;
+    }
+    return -1;
+  };
+  let gaiaCache: string[] | null = null;
+  const gaiaNames = () => (gaiaCache ??= Array.from(gaia, (g) => `Gaia DR3 ${g}`));
+
+  return { count: n, maxDist: meta.maxDist, nNamed, positions, absmag, colors, kind, system, systems, name, spect, findStar, gaiaNames };
+}
+
+export function starPosition(data: StarData, i: number, out: THREE.Vector3): THREE.Vector3 {
+  return out.set(data.positions[i * 3], data.positions[i * 3 + 1], data.positions[i * 3 + 2]);
+}
+
+/** Sol's absolute visual magnitude as stored (catalogue 4.831, kept to 0.01), so Sol is exactly 1 L☉. */
+export const SUN_ABSMAG = 4.83;
+
+export function luminosity(absmag: number): number {
+  return Math.pow(10, 0.4 * (SUN_ABSMAG - absmag));
+}
