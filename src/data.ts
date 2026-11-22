@@ -135,3 +135,18 @@ export const SUN_ABSMAG = 4.83;
 export function luminosity(absmag: number): number {
   return Math.pow(10, 0.4 * (SUN_ABSMAG - absmag));
 }
+
+/**
+ * Main-sequence F, G or K star: the usual "could host a habitable planet" shortlist. The absolute
+ * magnitude must fit an F0–K9 dwarf (2.0–8.5), which also catches catalogue types that are wrong
+ * (several M dwarfs are listed as "K5"); when there is a spectral type it must be F/G/K with
+ * luminosity class V or none (subdwarfs, white dwarfs and evolved stars are excluded).
+ */
+export function isHabitableDwarf(data: StarData, i: number): boolean {
+  const mag = data.absmag[i];
+  if (data.kind[i] !== StarKind.Star || mag < 2.0 || mag > 8.5) return false;
+  const sp = data.spect(i).trim();
+  if (!sp) return true;
+  const m = sp.match(/^(sd)?([OBAFGKMLTYDCW])[\d.]*\s*(0|Ia|Ib|I{1,3}|IV|V|VI)?/);
+  return !!m && !m[1] && 'FGK'.includes(m[2]) && (!m[3] || m[3] === 'V');
+}

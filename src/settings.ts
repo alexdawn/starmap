@@ -3,6 +3,7 @@ export type CompassMode = 'names' | 'degrees' | 'off';
 export type RadialMode = 'off' | 'plane' | 'direct';
 export type RoutePreference = 'distance' | 'jumps';
 export type ClearanceScale = 'none' | 'sqrt' | 'mass';
+export type LabelFilter = 'all' | 'habitable';
 
 export interface Settings {
   // Master toggles
@@ -15,6 +16,7 @@ export interface Settings {
   nearFade: number; // 0 = off, 1 = fade everything between camera and focus
   units: Units;
   labelDistances: boolean; // distance suffix on star labels
+  labelFilter: LabelFilter; // which stars get name labels (the focus, lore and route stars always do)
   features: boolean; // clusters inside the map
   landmarks: boolean; // notable objects beyond the map edge
   // Range (all in parsecs)
@@ -36,6 +38,7 @@ export interface Settings {
   loreHighlights: boolean;
   // Territory (factions from lore)
   territoryReach: number; // pc reach of an influence-1 system
+  legend: boolean; // faction legend panel
   territoryTint: boolean; // (i) tint stars and disks
   territoryDisk: boolean; // (ii) slice on the compass disk
   territoryShells: boolean; // (iii) 3D border shells
@@ -69,6 +72,7 @@ export function defaultSettings(maxDist: number): Settings {
     nearFade: 0.5,
     units: 'pc',
     labelDistances: false,
+    labelFilter: 'all',
     features: true,
     landmarks: true,
     visibleRadius: Math.min(maxDist, 100),
@@ -86,6 +90,7 @@ export function defaultSettings(maxDist: number): Settings {
     radial: 'off',
     loreHighlights: true,
     territoryReach: 3,
+    legend: true,
     territoryTint: true,
     territoryDisk: true,
     territoryShells: false,

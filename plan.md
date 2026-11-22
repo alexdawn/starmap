@@ -43,3 +43,12 @@ good plan please implement
 * the render is highly optimised, hence it should be fine to default the star draw distance to 100pc
 * fly to is currently showing the star cluster outline circles but no other UI, it gets a little repetitive on long routes, the fly through settings should have an toggle to show or hide the route line and star labels for nearby stars
 * when zoomed in the influence bubbles have jagged edges at the seems between bubbles, any idea of the cause of that?
+
+* keep the 100pc unaltered for fly throughs, the white wall is a cool effect
+* remove the dotted circle/ellipses for clusters in fly through
+* toggle for faction legend
+* star label filter for only habitable main sequence stars
+* clear loaded lore should clear all lore even the placeholder
+* drop down to support more than one lore.md
+* at some aspect ratios the star search looks a little weird when pushed to the top middle (problem is it is top middle of the right 2/3rds of the screen, and no borders align with either the left pane or the options drop down)
+* put the credits in the general options if screen is too small to show credits on map

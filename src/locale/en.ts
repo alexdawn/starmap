@@ -116,7 +116,7 @@ export const en = {
   toast: {
     loreLoaded: { one: 'Loaded {title}: 1 system', other: 'Loaded {title}: {n} systems' },
     loreNotFound: '{message} · not found: {names}',
-    loreCleared: 'Cleared loaded lore',
+    loreCleared: 'Cleared all lore. Pick a file under Options → Lore to bring it back.',
   },
 
   options: {
@@ -148,6 +148,9 @@ export const en = {
       parsecs: 'Parsecs',
       lightYears: 'Light years',
       labelDistances: 'Distances on labels',
+      labelFilter: 'Label stars',
+      labelAll: 'All',
+      labelHabitable: 'Habitable (F–K dwarfs)',
       features: 'Clusters',
       landmarks: 'Distant landmarks',
     },
@@ -199,14 +202,18 @@ export const en = {
       streakLength: 'Streak length',
     },
     lore: {
+      source: 'Lore',
+      none: 'None',
+      loadedFile: 'Loaded: {name}',
       highlights: 'Highlight lore systems',
       help: 'Lore format help…',
       load: 'Load lore file…',
       template: 'Download template',
-      clear: 'Clear loaded lore',
+      clear: 'Clear all lore',
     },
     territory: {
       reach: 'Reach per influence (pc)',
+      legend: 'Show faction legend',
       tint: '(i) Tint stars',
       disk: '(ii) Slice on disk',
       shells: '(iii) 3D borders',

@@ -157,10 +157,46 @@ export function loadSavedLoreText(): { text: string; source: string } | null {
   }
 }
 
-/** Lore bundled with the build at public/lore/lore.md (optional). */
-export async function fetchBundledLore(): Promise<string | null> {
+const SOURCE_KEY = 'starmap.loreSource.v1';
+
+/** Which lore is active: none, one of the bundled files, or the file the user loaded. */
+export type LoreSource = { kind: 'none' } | { kind: 'bundled'; file: string } | { kind: 'loaded' };
+
+export function saveLoreSource(src: LoreSource): void {
+  try { localStorage.setItem(SOURCE_KEY, JSON.stringify(src)); } catch { /* no storage */ }
+}
+
+export function loadLoreSource(): LoreSource | null {
   try {
-    const res = await fetch('./lore/lore.md');
+    const raw = localStorage.getItem(SOURCE_KEY);
+    return raw ? (JSON.parse(raw) as LoreSource) : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface BundledLore { file: string; title: string }
+
+/**
+ * Lore files shipped in public/lore/, listed in public/lore/index.json as
+ * `[{ "file": "lore.md", "title": "Example campaign" }]` (static hosts can't list a folder).
+ * Without the manifest, a lone lore.md is assumed.
+ */
+export async function fetchLoreManifest(): Promise<BundledLore[]> {
+  try {
+    const res = await fetch('./lore/index.json');
+    if (res.ok && !/html/.test(res.headers.get('content-type') ?? '')) {
+      const list = (await res.json()) as BundledLore[];
+      if (Array.isArray(list)) return list.filter((x) => typeof x?.file === 'string').map((x) => ({ file: x.file, title: x.title || x.file }));
+    }
+  } catch { /* fall through */ }
+  return (await fetchBundledLore('lore.md')) ? [{ file: 'lore.md', title: 'lore.md' }] : [];
+}
+
+/** A lore file bundled with the build under public/lore/. */
+export async function fetchBundledLore(file: string): Promise<string | null> {
+  try {
+    const res = await fetch(`./lore/${encodeURIComponent(file)}`);
     if (!res.ok) return null;
     const text = await res.text();
     // Dev servers answer unknown paths with index.html; ignore that.

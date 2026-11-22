@@ -38,7 +38,8 @@ are computed in a Web Worker. `#route=Sol>Procyon` puts you at Sol looking at Pr
 
 Clusters inside the map (Hyades, Coma Berenices, Ursa Major moving group) are ringed and labelled; notable
 objects beyond 100 pc (Pleiades, nearest neutron star and black hole, Orion Nebula…) are shown as
-direction markers at the map edge. Toggle both under Options → Display.
+direction markers at the map edge. Toggle both under Options → Display, where *Label stars → Habitable* also limits name labels to F–K
+main-sequence stars (focus, lore and route labels always show).
 
 Any option can be preset in the query string, e.g. `?visibleRadius=50&radarRadius=15&disk=false`.
 `O` toggles all overlays. Options are paged (‹ › or the pips, arrow keys when focused); on phones the open
@@ -77,9 +78,12 @@ Any **Markdown**: lists, links, images…
 
 - `name:` renames the system on the map, in search and in routes; `tags:` highlights it (first tag's colour).
 - Lore systems are always labelled within the *Visible stars* radius and ignore the magnitude filter.
-- **Bundled:** put it at `public/lore/lore.md` and it ships with the build (the current file is an example — replace it).
+- **Bundled:** put `.md` files in `public/lore/` and list them in `public/lore/index.json`
+  (`[{ "file": "lore.md", "title": "Example campaign" }]`); they ship with the build and appear in the
+  Options → Lore dropdown. The first one is the default. (The current `lore.md` is an example; replace it.)
 - **In the browser:** Options → Lore → *Load lore file…*, or drag a `.md` onto the map. It is saved in the
-  browser (localStorage) and overrides the bundled file until *Clear loaded lore*.
+  browser (localStorage) and appears in the dropdown as *Loaded: name*. The dropdown choice is remembered;
+  *Clear all lore* switches to None (bundled files included) and forgets the loaded file.
 - *Download template* writes a starter file with the 15 systems nearest the focused star.
 
 ## Territory (factions)
@@ -92,6 +96,7 @@ quadratically, so small changes (1.3 vs 1.0) already move borders noticeably. Cl
 their own faction. Three display styles to compare (Options → Territory): **(i)** tint stars and disks,
 **(ii)** slice on the compass disk, **(iii)** translucent 3D borders: each claimed system's sphere and each
 rival pair's power plane, clipped per pixel against neighbouring sites so seams are exact at any zoom.
+The faction legend can be hidden (Options → Territory).
 
 ## Fly-through
 
@@ -99,5 +104,5 @@ Plan a route, then **▶ Fly route** (or `F`; `Esc` stops). Options → Fly-thro
 fraction of c, which drives relativistic aberration (stars bunch forward), Doppler shift & beaming
 (blue/bright ahead, red/dim behind) and optional warp streaks. The HUD shows β, γ, and travel vs ship time.
 Toggles show the route line and label named stars near the ship (both drawn through the same aberration as
-the stars). Stars are drawn out to 25 pc in flight, since aberration would pile a 100 pc sphere into a white wall.
+the stars). Cluster outlines are hidden while flying.
 `?fly` autoplays with a route link (`?fly&flyBeta=0.95#route=Sol>Vega`); `flyAt=<seconds>` starts part-way.

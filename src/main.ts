@@ -7,13 +7,16 @@ import GUI, { type Controller } from 'lil-gui';
 import type { RouteOutcome } from './route';
 import { Router } from './router';
 import { FEATURES, FeatureRings, featurePosition } from './features';
-import { loadStars, luminosity, starPosition, type StarData } from './data';
+import { isHabitableDwarf, loadStars, luminosity, starPosition, type StarData } from './data';
 import { StarField } from './stars';
 import { Radar } from './radar';
 import { Markers } from './markers';
 import { LabelLayer, type LabelSpec } from './labels';
 import { defaultSettings, formatDistance, nearAlpha, PC_TO_LY, type Settings } from './settings';
-import { entryColor, fetchBundledLore, loadSavedLoreText, loreTemplate, parseLore, saveLoreText, type LorePack } from './lore';
+import {
+  entryColor, fetchBundledLore, fetchLoreManifest, loadLoreSource, loadSavedLoreText, loreTemplate, parseLore, saveLoreSource, saveLoreText,
+  type BundledLore, type LorePack, type LoreSource,
+} from './lore';
 import { Flight, Streaks, apparentPosition, relativityGlsl, relativityUniforms } from './flight';
 import { buildTerritory, ownerColors, TerritoryShells, updateDiskSites, type Territory } from './territory';
 import { applyStaticStrings, t } from './i18n';
@@ -21,7 +24,6 @@ import { OptionsPager } from './optionsPager';
 
 const GLIDE_MS = 900;
 const FOV = 50;
-const FLIGHT_RANGE = 25; // pc, star draw distance while flying
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const labelsEl = document.getElementById('labels') as HTMLDivElement;
@@ -97,6 +99,10 @@ class StarMap {
   private lore: LorePack | null = null;
   private loreSpecs: (LabelSpec & { star: number })[] = [];
   private loreStars = new Set<number>();
+  private loreBundled: BundledLore[] = [];
+  private readonly loreChoice = { value: 'none' }; // dropdown key: 'none' | 'loaded' | 'bundled:<file>'
+  private loreCtrl: Controller | null = null;
+  private loreToken = 0;
 
   // Territory
   private territory: Territory | null = null;
@@ -361,7 +367,7 @@ class StarMap {
       const star = si === focusSys ? this.focus : sys.primary;
       starPosition(d, star, p);
       const dist = p.distanceTo(focusPos);
-      if (si !== focusSys && (dist * dist > r2 || d.absmag[star] > s.magLimit)) return;
+      if (si !== focusSys && (dist * dist > r2 || d.absmag[star] > s.magLimit || !this.passesLabelFilter(si))) return;
       const isFocus = si === focusSys;
       const multi = sys.members.length > 1 ? ` (${sys.members.length})` : '';
       // Apparent magnitude as seen from the focus decides who wins when labels collide.
@@ -403,6 +409,11 @@ class StarMap {
         far,
       };
     });
+  }
+
+  /** Star-label filter: with "habitable", only systems with an F–K main-sequence member are labelled. */
+  private passesLabelFilter(sys: number): boolean {
+    return this.settings.labelFilter === 'all' || this.data.systems[sys].members.some((i) => isHabitableDwarf(this.data, i));
   }
 
   /** Display name for a system: the lore rename if any, else the catalogue name. */
@@ -683,6 +694,11 @@ class StarMap {
     general.add(s, 'overlays').name(t('options.general.overlays')).onChange(markers);
     general.add(s, 'showSol').name(t('options.general.showSol'));
     general.add({ sol: () => this.focusOn(0) }, 'sol').name(t('options.general.returnToSol'));
+    // Phones have no room for the credits line on the map, so it lives here (CSS shows it only then).
+    const credits = document.createElement('div');
+    credits.className = 'options-credits';
+    credits.innerHTML = t('app.creditsHtml');
+    general.$children.appendChild(credits);
 
     const display = page('options.pages.display');
     display.add(s, 'colour').name(t('options.display.colour')).onChange(markers);
@@ -692,6 +708,8 @@ class StarMap {
     display.add(s, 'units', { [t('options.display.parsecs')]: 'pc', [t('options.display.lightYears')]: 'ly' }).name(t('options.display.units'))
       .onChange(() => { radar(); labels(); this.updateInfo(); this.buildFeatureSpecs(); this.applyRoute(); });
     display.add(s, 'labelDistances').name(t('options.display.labelDistances')).onChange(() => { labels(); this.applyRoute(); });
+    display.add(s, 'labelFilter', { [t('options.display.labelAll')]: 'all', [t('options.display.labelHabitable')]: 'habitable' }).name(t('options.display.labelFilter'))
+      .onChange(() => { labels(); this.flightLabelsAt.set(Infinity, 0, 0); });
     display.add(s, 'features').name(t('options.display.features'));
     display.add(s, 'landmarks').name(t('options.display.landmarks'));
 
@@ -755,16 +773,19 @@ class StarMap {
     fly.add(s, 'streakLength', 0.1, 4, 0.05).name(t('options.fly.streakLength'));
 
     const lore = page('options.pages.lore');
+    this.loreCtrl = lore.add(this.loreChoice, 'value', { [t('options.lore.none')]: 'none' }).name(t('options.lore.source'))
+      .onChange((v: string) => void this.selectLore(this.sourceFromKey(v), true));
     lore.add(s, 'loreHighlights').name(t('options.lore.highlights'));
     lore.add({ help: () => (document.getElementById('lore-help') as HTMLDialogElement).showModal() }, 'help').name(t('options.lore.help'));
     lore.add({ load: () => this.pickLoreFile() }, 'load').name(t('options.lore.load'));
     lore.add({ tpl: () => this.downloadTemplate() }, 'tpl').name(t('options.lore.template'));
-    lore.add({ clear: () => this.clearLoadedLore() }, 'clear').name(t('options.lore.clear'));
+    lore.add({ clear: () => this.clearAllLore() }, 'clear').name(t('options.lore.clear'));
 
     const terr = page('options.pages.territory');
     const reTerr = () => this.rebuildTerritory();
     const legend = () => { this.markersDirty = true; this.renderLegend(); };
     terr.add(s, 'territoryReach', 0.5, 15, 0.5).name(t('options.territory.reach')).onFinishChange(reTerr);
+    terr.add(s, 'legend').name(t('options.territory.legend')).onChange(() => this.renderLegend());
     terr.add(s, 'territoryTint').name(t('options.territory.tint')).onChange(legend);
     terr.add(s, 'territoryDisk').name(t('options.territory.disk')).onChange(legend);
     terr.add(s, 'territoryShells').name(t('options.territory.shells')).onChange(legend);
@@ -903,13 +924,47 @@ class StarMap {
   // ---------------------------------------------------------------- lore
 
   private async initLore(): Promise<void> {
-    const saved = loadSavedLoreText();
-    if (saved) {
-      this.applyLore(saved.text, saved.source, false);
-      return;
+    this.loreBundled = await fetchLoreManifest();
+    // First visit: the user's loaded file if there is one (older saves), else the first bundled file.
+    const src = loadLoreSource() ?? (loadSavedLoreText() ? { kind: 'loaded' } : this.loreBundled[0] ? { kind: 'bundled', file: this.loreBundled[0].file } : { kind: 'none' });
+    await this.selectLore(src, false);
+  }
+
+  private sourceKey(src: LoreSource): string {
+    return src.kind === 'bundled' ? `bundled:${src.file}` : src.kind;
+  }
+
+  private sourceFromKey(key: string): LoreSource {
+    return key.startsWith('bundled:') ? { kind: 'bundled', file: key.slice(8) } : key === 'loaded' ? { kind: 'loaded' } : { kind: 'none' };
+  }
+
+  /** Switch the active lore (and remember the choice). Falls back to none if the source is missing. */
+  private async selectLore(src: LoreSource, announce: boolean): Promise<void> {
+    const token = ++this.loreToken;
+    let text: string | null = null;
+    let name = '';
+    if (src.kind === 'loaded') {
+      const saved = loadSavedLoreText();
+      if (saved) ({ text, source: name } = saved);
+    } else if (src.kind === 'bundled') {
+      const file = src.file;
+      text = await fetchBundledLore(file);
+      name = this.loreBundled.find((b) => b.file === file)?.title ?? file;
     }
-    const bundled = await fetchBundledLore();
-    if (bundled) this.applyLore(bundled, 'lore/lore.md', false);
+    if (token !== this.loreToken) return; // a newer choice won
+    if (text === null) src = { kind: 'none' };
+    saveLoreSource(src);
+    this.applyLore(text, name, announce);
+    this.refreshLoreDropdown(src);
+  }
+
+  private refreshLoreDropdown(src: LoreSource): void {
+    const opts: Record<string, string> = { [t('options.lore.none')]: 'none' };
+    for (const b of this.loreBundled) opts[b.title] = `bundled:${b.file}`;
+    const saved = loadSavedLoreText();
+    if (saved) opts[t('options.lore.loadedFile', { name: saved.source })] = 'loaded';
+    this.loreChoice.value = this.sourceKey(src);
+    this.loreCtrl?.options(opts).updateDisplay();
   }
 
   private applyLore(text: string | null, source: string, announce: boolean): void {
@@ -932,7 +987,7 @@ class StarMap {
   private loadLoreFile(file: File): void {
     void file.text().then((text) => {
       saveLoreText(text, file.name);
-      this.applyLore(text, file.name, true);
+      void this.selectLore({ kind: 'loaded' }, true);
     });
   }
 
@@ -953,10 +1008,10 @@ class StarMap {
     });
   }
 
-  private clearLoadedLore(): void {
+  /** Clear every lore source, bundled included, and forget the loaded file. Stays cleared after reloads. */
+  private clearAllLore(): void {
     saveLoreText(null);
-    this.applyLore(null, '', false);
-    void this.initLore();
+    void this.selectLore({ kind: 'none' }, false);
     this.toast(t('toast.loreCleared'));
   }
 
@@ -992,7 +1047,7 @@ class StarMap {
     const terr = this.territory;
     const s = this.settings;
     legendEl.replaceChildren();
-    legendEl.hidden = !terr || !(s.territoryTint || s.territoryDisk || s.territoryShells);
+    legendEl.hidden = !terr || !s.legend || !(s.territoryTint || s.territoryDisk || s.territoryShells);
     if (!terr || legendEl.hidden) return;
     const h = document.createElement('h3');
     h.textContent = t('legend.heading');
@@ -1039,6 +1094,7 @@ class StarMap {
     this.radar.group.visible = false;
     this.markers.group.visible = false;
     this.solLine.visible = false;
+    this.featureRings.group.visible = false; // cluster outlines get repetitive on long routes
     if (this.routeLine) this.routeLine.visible = false;
     this.buildFlightRoute(points);
     this.labels.update([], this.camera, this.width, this.height, 0);
@@ -1100,11 +1156,8 @@ class StarMap {
     u.uNearFade.value = 0;
     u.uTerritoryTint.value = 0;
     this.shells.group.visible = false;
-    // Aberration crowds everything towards the direction of travel, so a 100 pc sphere becomes a
-    // white wall; flights stay within a nearer shell.
-    const flyRange = Math.min(s.visibleRadius, FLIGHT_RANGE);
-    u.uVisRadius.value = flyRange;
-    u.uRadarRadius.value = flyRange; // no radar dimming in flight
+    u.uVisRadius.value = s.visibleRadius;
+    u.uRadarRadius.value = s.visibleRadius; // no radar dimming in flight
     u.uMagLimit.value = s.magLimit;
     u.uUseColor.value = s.colour ? 1 : 0;
     u.uUseLum.value = s.luminosity ? 1 : 0;
@@ -1164,7 +1217,7 @@ class StarMap {
       const route = new Set(this.flightSystems);
       const consider = (star: number) => {
         const sys = d.system[star];
-        if (route.has(sys) || d.systems[sys].primary !== star || d.absmag[star] > s.magLimit) return;
+        if (route.has(sys) || d.systems[sys].primary !== star || d.absmag[star] > s.magLimit || !this.passesLabelFilter(sys)) return;
         const dist = starPosition(d, star, p).distanceTo(ship);
         if (dist > R * 1.2) return;
         items.push({
