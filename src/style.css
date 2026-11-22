@@ -147,6 +147,14 @@ html, body {
 #flight-hud button { margin-top: 6px; font: inherit; color: var(--text); background: rgba(76, 195, 239, 0.15); border: 1px solid var(--border); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
 body.flying #side, body.flying #search, body.flying .lil-gui.lil-root { display: none; }
 
+#legend { right: 12px; bottom: 44px; padding: 8px 12px; min-width: 160px; }
+#legend[hidden] { display: none; }
+#legend h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#legend .faction { display: flex; align-items: center; gap: 6px; padding: 1px 0; }
+#legend .faction::before { content: ''; width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
+#legend .sub { margin-left: auto; padding-left: 10px; color: var(--muted); font-size: 11px; }
+body.flying #legend { display: none; }
+
 #toast { left: 50%; bottom: 40px; transform: translateX(-50%); padding: 8px 14px; opacity: 0; pointer-events: none; transition: opacity 0.3s; max-width: calc(100% - 24px); }
 #toast.show { opacity: 1; }
 

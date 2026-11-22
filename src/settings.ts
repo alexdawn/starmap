@@ -34,6 +34,12 @@ export interface Settings {
   radial: RadialMode;
   // Lore
   loreHighlights: boolean;
+  // Territory (factions from lore)
+  territoryReach: number; // pc reach of an influence-1 system
+  territoryTint: boolean; // (i) tint stars and disks
+  territoryDisk: boolean; // (ii) slice on the compass disk
+  territoryShells: boolean; // (iii) 3D border shells
+  shellOpacity: number;
   // Fly-through
   flyBeta: number; // cruise speed as a fraction of c (drives the relativistic effects)
   flyLegSeconds: number; // animation pacing per leg
@@ -77,6 +83,11 @@ export function defaultSettings(maxDist: number): Settings {
     diskSize: 1,
     radial: 'off',
     loreHighlights: true,
+    territoryReach: 3,
+    territoryTint: true,
+    territoryDisk: true,
+    territoryShells: false,
+    shellOpacity: 0.5,
     flyBeta: 0.9,
     flyLegSeconds: 3,
     aberration: true,

@@ -6,6 +6,8 @@ const vertexShader = /* glsl */ `
 ${relativityGlsl}
 attribute vec3 aColor;
 attribute float aHighlight; // 1 for lore systems: shown whatever the magnitude limit
+attribute vec4 aOwner; // faction colour, a = 1 if inside a faction's territory
+uniform float uTerritoryTint;
 attribute float absmag;
 uniform vec3 uFocus;
 uniform vec3 uSol;
@@ -61,7 +63,9 @@ void main() {
 
   vAlpha = min(1.0, a * boost);
   vSize = px / uPixelRatio;
-  vColor = dopplerColor(uUseColor > 0.5 ? aColor : vec3(0.92, 0.95, 1.0), D);
+  vec3 base = uUseColor > 0.5 ? aColor : vec3(0.92, 0.95, 1.0);
+  if (uTerritoryTint > 0.5 && aOwner.a > 0.5) base = mix(base, aOwner.rgb, 0.75);
+  vColor = dopplerColor(base, D);
   gl_PointSize = a > 0.004 ? px : 0.0;
 }
 `;
@@ -94,10 +98,12 @@ export class StarField {
     g.setAttribute('aColor', new THREE.BufferAttribute(data.colors, 3));
     g.setAttribute('absmag', new THREE.BufferAttribute(data.absmag, 1));
     g.setAttribute('aHighlight', new THREE.BufferAttribute(new Float32Array(data.count), 1));
+    g.setAttribute('aOwner', new THREE.BufferAttribute(new Float32Array(data.count * 4), 4));
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         ...relativityUniforms(),
         uFocus: { value: new THREE.Vector3() },
+        uTerritoryTint: { value: 0 },
         uSol: { value: new THREE.Vector3(data.positions[0], data.positions[1], data.positions[2]) },
         uShowSol: { value: 1 },
         uVisRadius: { value: 20 },
@@ -124,6 +130,13 @@ export class StarField {
 
   get uniforms() {
     return this.material.uniforms;
+  }
+
+  /** Per-star faction colours (rgba, a = owned) from territory.ownerColors. */
+  setOwners(colors: Float32Array): void {
+    const attr = this.points.geometry.getAttribute('aOwner') as THREE.BufferAttribute;
+    (attr.array as Float32Array).set(colors);
+    attr.needsUpdate = true;
   }
 
   /** Mark stars that ignore the magnitude limit (lore highlights). */

@@ -74,6 +74,16 @@ Any **Markdown**: lists, links, images…
   browser (localStorage) and overrides the bundled file until *Clear loaded lore*.
 - *Download template* writes a starter file with the 15 systems nearest the focused star.
 
+## Territory (factions)
+
+Add `faction <Name>: <colour>` lines to the lore preamble and `faction:` / `influence:` (default 1) under
+any system. Territory is a power diagram (weighted Voronoi): each claimed system reaches
+`influence × Reach per influence` (3 pc default); a point belongs to the faction whose site minimises
+`distance² − reach²`, and nothing beyond every reach is claimed. Borders are flat and influence counts
+quadratically, so small changes (1.3 vs 1.0) already move borders noticeably. Claimed systems always keep
+their own faction. Three display styles to compare (Options → Territory): **(i)** tint stars and disks,
+**(ii)** slice on the compass disk, **(iii)** translucent 3D borders (marching cubes).
+
 ## Fly-through
 
 Plan a route, then **▶ Fly route** (or `F`; `Esc` stops). Options → Fly-through sets the cruise speed as a

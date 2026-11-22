@@ -30,3 +30,16 @@ data source ideally something already mapped to xyz and a dataset that focuses o
 16. yes please attribute
 
 good plan please implement
+
+## polish
+
+* UI is too cluttered on mobile some suggestions:
+  * the options menu instead of an accordion needs to show one section at a time with arrow buttons left right and a short summary "settings 1/5" or better yet a progress pip or indicator that shows how many pages there are.
+  * when options are open on mobile it should fill the main display, there should be a small preview window for how the settings are changing the map
+  * fly to button should also be in the top left panel alongside move-to (rename jump to) and route-to
+  * the top left info panel and the lore panel both have too many rows to fit on mobile, lore will have to be a pop up modal
+* label clutter, remove the arrow glyph for the distant features, remove the pipe | glyph on the compass
+* move all text to a localization file so it is easier to manage rework all user facing text strings
+* the render is highly optimised, hence it should be fine to default the star draw distance to 100pc
+* fly to is currently showing the star cluster outline circles but no other UI, it gets a little repetitive on long routes, the fly through settings should have an toggle to show or hide the route line and star labels for nearby stars
+* when zoomed in the influence bubbles have jagged edges at the seems between bubbles, any idea of the cause of that?

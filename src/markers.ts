@@ -12,6 +12,8 @@ export interface MarkerOptions {
   disks: boolean;
   colour: boolean;
   radial: RadialMode;
+  /** Optional per-star faction colours (rgba, a = owned); owned stars' disks take that colour. */
+  owners?: Float32Array | null;
 }
 
 const WHITE = new THREE.Color(0xdde8ff);
@@ -225,7 +227,8 @@ export class Markers {
       this.diskRing.setMatrixAt(k, this.m);
       this.m.compose(this.v.set(x, planeY, z), this.q, this.s.setScalar(footR));
       this.feet.setMatrixAt(k, this.m);
-      if (opt.colour) this.c.setRGB(data.colors[i * 3], data.colors[i * 3 + 1], data.colors[i * 3 + 2]);
+      if (opt.owners && opt.owners[i * 4 + 3] > 0) this.c.setRGB(opt.owners[i * 4], opt.owners[i * 4 + 1], opt.owners[i * 4 + 2]);
+      else if (opt.colour) this.c.setRGB(data.colors[i * 3], data.colors[i * 3 + 1], data.colors[i * 3 + 2]);
       else this.c.copy(WHITE);
       this.diskFill.setColorAt(k, this.c);
       this.diskRing.setColorAt(k, this.c);

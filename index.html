@@ -20,6 +20,7 @@
         <ul id="search-results"></ul>
       </div>
       <div id="flight-hud" class="panel" hidden></div>
+      <div id="legend" class="panel" hidden></div>
       <div id="toast" class="panel"></div>
       <div id="loading">Loading stars…</div>
       <dialog id="lore-help" class="panel">
@@ -30,20 +31,27 @@
         <pre><code>title: The Outer Reach
 tag capital: #ffd166
 tag danger: #ef476f
+faction Terran Compact: #4cc3ef
 
 # Alpha Centauri
 name: Centauri Reach
 tags: capital, shipyard
+faction: Terran Compact
+influence: 1.5
 
 The first colony. **Bold**, *italic*,
 [links](https://example.com), lists…</code></pre>
         <h3>Structure</h3>
         <ul>
-          <li><b>Preamble</b> (before the first heading, optional): <code>title:</code> and <code>tag &lt;name&gt;: &lt;colour&gt;</code>.</li>
+          <li><b>Preamble</b> (before the first heading, optional): <code>title:</code>, <code>tag &lt;name&gt;: &lt;colour&gt;</code>
+            and <code>faction &lt;name&gt;: &lt;colour&gt;</code>.</li>
           <li><b><code># Name</code></b> starts a system. Use any star or system name from the map (search to check),
             or a Gaia id such as <code># Gaia DR3 1234567890</code>. Unmatched headings are listed when the file loads.</li>
           <li><b><code>name:</code></b> renames the system everywhere (labels, search, routes).</li>
           <li><b><code>tags:</code></b> comma-separated. The first tag's colour is the highlight; unlisted tags get a colour automatically.</li>
+          <li><b><code>faction:</code></b> who controls the system. Territory spreads around claimed systems
+            (Options → Territory); borders fall where the neighbouring factions' influence balances.</li>
+          <li><b><code>influence:</code></b> reach multiplier, default 1. Reach = influence × <i>Reach per influence</i> (3 pc by default).</li>
         </ul>
         <h3>Body Markdown</h3>
         <ul>

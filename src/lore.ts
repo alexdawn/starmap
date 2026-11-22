@@ -8,10 +8,13 @@ import type { StarData } from './data';
  *   title: The Outer Reach            <- optional preamble, before the first heading
  *   tag capital: #ffd166              <- optional tag colours
  *   tag danger: #ef476f
+ *   faction Terran Compact: #4cc3ef   <- optional faction colours
  *
  *   # Sirius                          <- real star or system name (case-insensitive)
  *   name: New Avalon                  <- optional: rename it on the map
  *   tags: capital, shipyard           <- optional: highlight colour comes from the first tag
+ *   faction: Terran Compact           <- optional: territory owner
+ *   influence: 2                      <- optional: reach multiplier (default 1)
  *
  *   Any Markdown: paragraphs, lists, **bold**, links, images…
  */
@@ -20,13 +23,21 @@ export interface LoreEntry {
   system: number;
   name?: string;
   tags: string[];
+  faction?: string; // lower-cased key into LorePack.factions
+  influence: number;
   html: string; // sanitised
+}
+
+export interface Faction {
+  name: string; // display name as first written
+  color: string;
 }
 
 export interface LorePack {
   title?: string;
   source: string; // where it came from, for the UI
   tagColors: Map<string, string>;
+  factions: Map<string, Faction>; // by lower-cased name
   entries: Map<number, LoreEntry>; // by system index
   unmatched: string[];
 }
@@ -47,7 +58,7 @@ function renderMarkdown(md: string): string {
 
 
 export function parseLore(text: string, data: StarData, source: string): LorePack {
-  const pack: LorePack = { source, tagColors: new Map(), entries: new Map(), unmatched: [] };
+  const pack: LorePack = { source, tagColors: new Map(), factions: new Map(), entries: new Map(), unmatched: [] };
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
 
   let i = 0;
@@ -56,12 +67,13 @@ export function parseLore(text: string, data: StarData, source: string): LorePac
     let m: RegExpMatchArray | null;
     if ((m = line.match(/^title:\s*(.+)$/i))) pack.title = m[1].trim();
     else if ((m = line.match(/^tag\s+([^:]+):\s*(\S+)/i))) pack.tagColors.set(m[1].trim().toLowerCase(), m[2]);
+    else if ((m = line.match(/^faction\s+([^:]+):\s*(\S+)/i))) pack.factions.set(m[1].trim().toLowerCase(), { name: m[1].trim(), color: m[2] });
   }
 
   while (i < lines.length) {
     const heading = lines[i].replace(/^#\s+/, '').trim();
     i++;
-    const meta: { name?: string; tags: string[] } = { tags: [] };
+    const meta: { name?: string; tags: string[]; faction?: string; influence: number } = { tags: [], influence: 1 };
     // Metadata lines directly under the heading (blank lines allowed between them).
     for (; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -69,6 +81,11 @@ export function parseLore(text: string, data: StarData, source: string): LorePac
       if (!line) continue;
       if ((m = line.match(/^name:\s*(.+)$/i))) meta.name = m[1].trim();
       else if ((m = line.match(/^tags?:\s*(.*)$/i))) meta.tags = m[1].split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
+      else if ((m = line.match(/^faction:\s*(.+)$/i))) {
+        const name = m[1].trim();
+        meta.faction = name.toLowerCase();
+        if (!pack.factions.has(meta.faction)) pack.factions.set(meta.faction, { name, color: '' });
+      } else if ((m = line.match(/^influence:\s*([\d.]+)/i))) meta.influence = Math.max(0.05, Number(m[1]) || 1);
       else break;
     }
     const body: string[] = [];
@@ -80,8 +97,13 @@ export function parseLore(text: string, data: StarData, source: string): LorePac
       pack.unmatched.push(heading);
       continue;
     }
-    pack.entries.set(system, { heading, system, name: meta.name, tags: meta.tags, html: renderMarkdown(body.join('\n')) });
+    pack.entries.set(system, { heading, system, name: meta.name, tags: meta.tags, faction: meta.faction, influence: meta.influence, html: renderMarkdown(body.join('\n')) });
   }
+
+  // Factions without an explicit colour get one from a separate palette.
+  const factionPalette = ['#4cc3ef', '#ff6b6b', '#9b87f5', '#3ddc97', '#ffb347', '#f78fb3', '#e3d26f', '#5eead4'];
+  let nf = 0;
+  for (const f of pack.factions.values()) if (!f.color) f.color = factionPalette[nf++ % factionPalette.length];
 
   // Assign palette colours to tags without an explicit colour, in order of first use.
   let next = 0;
@@ -103,12 +125,13 @@ export function loreTemplate(data: StarData, systems: number[]): string {
     'title: My Campaign',
     'tag capital: #ffd166',
     'tag danger: #ef476f',
+    'faction Terran Compact: #4cc3ef',
     '',
     '<!-- One "# Name" section per system. Optional "name:" renames it on the map, "tags:" highlights it. -->',
     '',
   ];
   for (const s of systems) {
-    out.push(`# ${data.systems[s].name}`, 'name: ', 'tags: ', '', 'Describe this system…', '');
+    out.push(`# ${data.systems[s].name}`, 'name: ', 'tags: ', 'faction: ', 'influence: 1', '', 'Describe this system…', '');
   }
   return out.join('\n');
 }

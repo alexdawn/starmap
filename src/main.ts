@@ -15,6 +15,7 @@ import { LabelLayer, type LabelSpec } from './labels';
 import { defaultSettings, formatDistance, nearAlpha, PC_TO_LY, type Settings } from './settings';
 import { entryColor, fetchBundledLore, loadSavedLoreText, loreTemplate, parseLore, saveLoreText, type LorePack } from './lore';
 import { Flight, Streaks } from './flight';
+import { buildTerritory, ownerColors, TerritoryShells, updateDiskSites, type Territory } from './territory';
 
 const GLIDE_MS = 900;
 const FOV = 50;
@@ -26,6 +27,7 @@ const routeEl = document.getElementById('route') as HTMLDivElement;
 const loreEl = document.getElementById('lore') as HTMLDivElement;
 const hudEl = document.getElementById('flight-hud') as HTMLDivElement;
 const toastEl = document.getElementById('toast') as HTMLDivElement;
+const legendEl = document.getElementById('legend') as HTMLDivElement;
 const ROUTE_COLOR = 0xffb347;
 const LOCATION_KEY = 'starmap.location.v1';
 const loadingEl = document.getElementById('loading') as HTMLDivElement;
@@ -88,6 +90,11 @@ class StarMap {
   private loreSpecs: (LabelSpec & { star: number })[] = [];
   private loreStars = new Set<number>();
 
+  // Territory
+  private territory: Territory | null = null;
+  private owners: Float32Array | null = null;
+  private readonly shells = new TerritoryShells();
+
   // Fly-through
   private readonly streaks: Streaks;
   private flight: Flight | null = null;
@@ -125,7 +132,7 @@ class StarMap {
     } catch { /* no storage */ }
     this.buildFeatureSpecs();
     this.streaks = new Streaks(data);
-    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group);
+    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group, this.shells.group);
 
     starPosition(data, 0, this.solPos);
     const solGeo = new THREE.BufferGeometry();
@@ -245,6 +252,11 @@ class StarMap {
     }
     this.radar.group.position.copy(this.center);
     this.radar.group.visible = s.overlays && s.disk;
+    const tu = this.radar.territory;
+    tu.uTerritory.value = s.territoryDisk && this.territory ? 1 : 0;
+    if (tu.uTerritory.value) updateDiskSites(tu, this.territory, this.center, s.radarRadius);
+    this.shells.group.visible = s.territoryShells && !!this.territory;
+    this.shells.setOpacity(s.shellOpacity);
 
     if (this.markersDirty) {
       this.markers.build(this.data, this.center, {
@@ -256,6 +268,7 @@ class StarMap {
         disks: s.overlays && s.disks,
         colour: s.colour,
         radial: s.overlays ? s.radial : 'off',
+        owners: s.territoryTint ? this.owners : null,
       });
       this.markersDirty = false;
     }
@@ -275,6 +288,7 @@ class StarMap {
     u.uCamDist.value = camDist;
     u.uNearFade.value = s.nearFade;
     u.uShowSol.value = s.showSol ? 1 : 0;
+    u.uTerritoryTint.value = s.territoryTint && this.territory ? 1 : 0;
     this.markers.setView(camDist, s.nearFade);
 
     const showSolLine = s.showSol && this.data.system[this.focus] !== this.data.system[0];
@@ -693,6 +707,16 @@ class StarMap {
     lore.add({ clear: () => this.clearLoadedLore() }, 'clear').name('Clear loaded lore');
     lore.close();
 
+    const terr = gui.addFolder('Territory');
+    const reTerr = () => this.rebuildTerritory();
+    const legend = () => { this.markersDirty = true; this.renderLegend(); };
+    terr.add(s, 'territoryReach', 0.5, 15, 0.5).name('Reach per influence (pc)').onFinishChange(reTerr);
+    terr.add(s, 'territoryTint').name('(i) Tint stars').onChange(legend);
+    terr.add(s, 'territoryDisk').name('(ii) Slice on disk').onChange(legend);
+    terr.add(s, 'territoryShells').name('(iii) 3D borders').onChange(legend);
+    terr.add(s, 'shellOpacity', 0.05, 1, 0.05).name('Border opacity');
+    terr.close();
+
     gui.add({ sol: () => this.focusOn(0) }, 'sol').name('Return to Sol (S)');
     gui.close(); // start minimised
     return gui;
@@ -714,6 +738,11 @@ class StarMap {
     rows.push(['Luminosity', `${L < 0.01 ? L.toExponential(1) : L.toPrecision(3)} L☉`]);
     if (i !== 0) rows.push(['From Sol', formatDistance(fromSol, s.units)]);
     if (this.location === d.system[i]) rows.push(['Location', 'You are here']);
+    const owner = this.territory?.ownerOfStar[i] ?? -1;
+    if (owner >= 0) {
+      const claimed = this.territory!.sites.some((x) => x.system === d.system[i]);
+      rows.push(['Faction', `${this.territory!.factions[owner].name}${claimed ? '' : ' (territory)'}`]);
+    }
 
     infoEl.replaceChildren();
     const entry = this.lore?.entries.get(d.system[i]);
@@ -791,6 +820,7 @@ class StarMap {
     const stars: number[] = [];
     if (this.lore) for (const sys of this.lore.entries.keys()) stars.push(...d.systems[sys].members);
     this.stars.setHighlighted(stars);
+    this.rebuildTerritory();
     this.candidatesDirty = true;
     this.computeRoute();
     this.updateInfo();
@@ -848,6 +878,41 @@ class StarMap {
     a.download = 'lore.md';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  /** Recompute faction ownership, star tints, shells and the legend from the lore pack. */
+  private rebuildTerritory(): void {
+    const s = this.settings;
+    this.territory = buildTerritory(this.data, this.lore, s.territoryReach);
+    this.owners = this.territory ? ownerColors(this.data, this.territory) : null;
+    this.stars.setOwners(this.owners ?? new Float32Array(this.data.count * 4));
+    this.shells.build(this.territory);
+    this.markersDirty = true;
+    this.renderLegend();
+  }
+
+  private renderLegend(): void {
+    const t = this.territory;
+    const s = this.settings;
+    legendEl.replaceChildren();
+    legendEl.hidden = !t || !(s.territoryTint || s.territoryDisk || s.territoryShells);
+    if (!t || legendEl.hidden) return;
+    const h = document.createElement('h3');
+    h.textContent = 'Factions';
+    legendEl.appendChild(h);
+    t.factions.forEach((f, k) => {
+      const claimed = t.sites.filter((x) => x.faction === k).length;
+      if (!claimed) return;
+      const row = document.createElement('div');
+      row.className = 'faction';
+      row.style.setProperty('--c', `#${f.color.getHexString()}`);
+      row.textContent = f.name;
+      const n = document.createElement('span');
+      n.className = 'sub';
+      n.textContent = `${claimed} system${claimed === 1 ? '' : 's'}`;
+      row.appendChild(n);
+      legendEl.appendChild(row);
+    });
   }
 
   private toast(msg: string): void {
@@ -935,6 +1000,8 @@ class StarMap {
     const u = this.stars.uniforms;
     u.uFocus.value.copy(pose.position);
     u.uNearFade.value = 0;
+    u.uTerritoryTint.value = 0;
+    this.shells.group.visible = false;
     u.uVisRadius.value = s.visibleRadius;
     u.uRadarRadius.value = s.visibleRadius; // no radar dimming in flight
     u.uMagLimit.value = s.magLimit;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PC_TO_LY, type CompassMode, type Units } from './settings';
+import { diskTerritoryGlsl, diskTerritoryUniforms } from './territory';
 
 export const RADAR_COLOR = 0x4cc3ef;
 
@@ -56,6 +57,8 @@ export class Radar {
   readonly group = new THREE.Group();
   anchors: RadarAnchor[] = [];
   private ringLines: THREE.LineSegments | null = null;
+  /** Territory slice uniforms (sites near the focus), updated by the app each frame. */
+  readonly territory = diskTerritoryUniforms();
 
   build(radius: number, units: Units, compass: CompassMode, rings: boolean, ringLabels: boolean): void {
     for (const child of [...this.group.children]) {
@@ -68,7 +71,30 @@ export class Radar {
 
     const fill = new THREE.Mesh(
       new THREE.CircleGeometry(radius, 96).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x0a3550, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.ShaderMaterial({
+        uniforms: this.territory,
+        vertexShader: /* glsl */ `
+          varying vec3 vWorld;
+          void main() {
+            vec4 w = modelMatrix * vec4(position, 1.0);
+            vWorld = w.xyz;
+            gl_Position = projectionMatrix * viewMatrix * w;
+          }`,
+        fragmentShader: /* glsl */ `
+          ${diskTerritoryGlsl}
+          varying vec3 vWorld;
+          void main() {
+            vec3 col = vec3(0.039, 0.208, 0.314);
+            float a = 0.28;
+            vec4 t = territoryAt(vWorld);
+            if (t.a > 1.5) { col = t.rgb; a = 0.85; }
+            else if (t.a > 0.5) { col = mix(col, t.rgb, 0.45); a = 0.36; }
+            gl_FragColor = vec4(col, a);
+          }`,
+        transparent: true,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
     );
     fill.renderOrder = 0;
     this.group.add(fill);
