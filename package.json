@@ -12,7 +12,11 @@
     "data:merge": "python3 -I tools/merge_catalogs.py",
     "data:build": "python3 -I tools/build_stars.py data/merged/merged_100pc.csv.gz --max-dist 100",
     "data:build-athyg": "python3 -I tools/build_stars.py data/raw/athyg_40.csv.gz --max-dist 100",
-    "data:build-small": "python3 tools/build_stars.py data/raw/hyglike.csv.gz --max-dist 20"
+    "data:build-small": "python3 tools/build_stars.py data/raw/hyglike.csv.gz --max-dist 20",
+    "lore:fetch-alien": "tools/lore/fetch.sh alien",
+    "lore:fetch-battletech": "tools/lore/fetch.sh battletech",
+    "lore:alien": "tools/lore/build.sh alien",
+    "lore:battletech": "tools/lore/build.sh battletech"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",

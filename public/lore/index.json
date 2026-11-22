@@ -1,3 +1,5 @@
 [
-  { "file": "lore.md", "title": "Example campaign" }
+  { "file": "lore.md", "title": "Example campaign" },
+  { "file": "alien.md", "title": "Alien RPG (2183)" },
+  { "file": "battletech.md", "title": "BattleTech (3025)" }
 ]

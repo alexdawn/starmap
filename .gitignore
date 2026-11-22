@@ -3,3 +3,6 @@ dist/
 data/raw/
 *.zip
 data/merged/
+data/lore/
+.venv/
+__pycache__/
