@@ -43,6 +43,8 @@ export interface Settings {
   // Fly-through
   flyBeta: number; // cruise speed as a fraction of c (drives the relativistic effects)
   flyLegSeconds: number; // animation pacing per leg
+  flyRouteLine: boolean; // draw the route while flying
+  flyLabels: boolean; // label stars near the ship while flying
   aberration: boolean;
   doppler: boolean;
   streaks: boolean;
@@ -69,7 +71,7 @@ export function defaultSettings(maxDist: number): Settings {
     labelDistances: false,
     features: true,
     landmarks: true,
-    visibleRadius: Math.min(maxDist, 20),
+    visibleRadius: Math.min(maxDist, 100),
     radarRadius: 5,
     labelRadius: 5,
     maxLabels: 40,
@@ -90,6 +92,8 @@ export function defaultSettings(maxDist: number): Settings {
     shellOpacity: 0.5,
     flyBeta: 0.9,
     flyLegSeconds: 3,
+    flyRouteLine: true,
+    flyLabels: true,
     aberration: true,
     doppler: true,
     streaks: true,

@@ -16,60 +16,22 @@
         <div id="lore" class="panel" hidden></div>
       </div>
       <div id="search" class="panel">
-        <input id="search-input" type="search" placeholder="Search stars…" autocomplete="off" spellcheck="false" />
+        <input id="search-input" type="search" data-i18n-placeholder="app.searchPlaceholder" autocomplete="off" spellcheck="false" />
         <ul id="search-results"></ul>
       </div>
       <div id="flight-hud" class="panel" hidden></div>
       <div id="legend" class="panel" hidden></div>
       <div id="toast" class="panel"></div>
-      <div id="loading">Loading stars…</div>
-      <dialog id="lore-help" class="panel">
-        <form method="dialog"><button class="close" aria-label="Close">×</button></form>
-        <h2>Lore files</h2>
-        <p>One Markdown (<code>.md</code>) file holds a whole campaign. Load it from <b>Options → Lore</b>,
-          drag it onto the map, or ship it as <code>public/lore/lore.md</code>.</p>
-        <pre><code>title: The Outer Reach
-tag capital: #ffd166
-tag danger: #ef476f
-faction Terran Compact: #4cc3ef
-
-# Alpha Centauri
-name: Centauri Reach
-tags: capital, shipyard
-faction: Terran Compact
-influence: 1.5
-
-The first colony. **Bold**, *italic*,
-[links](https://example.com), lists…</code></pre>
-        <h3>Structure</h3>
-        <ul>
-          <li><b>Preamble</b> (before the first heading, optional): <code>title:</code>, <code>tag &lt;name&gt;: &lt;colour&gt;</code>
-            and <code>faction &lt;name&gt;: &lt;colour&gt;</code>.</li>
-          <li><b><code># Name</code></b> starts a system. Use any star or system name from the map (search to check),
-            or a Gaia id such as <code># Gaia DR3 1234567890</code>. Unmatched headings are listed when the file loads.</li>
-          <li><b><code>name:</code></b> renames the system everywhere (labels, search, routes).</li>
-          <li><b><code>tags:</code></b> comma-separated. The first tag's colour is the highlight; unlisted tags get a colour automatically.</li>
-          <li><b><code>faction:</code></b> who controls the system. Territory spreads around claimed systems
-            (Options → Territory); borders fall where the neighbouring factions' influence balances.</li>
-          <li><b><code>influence:</code></b> reach multiplier, default 1. Reach = influence × <i>Reach per influence</i> (3 pc by default).</li>
-        </ul>
-        <h3>Body Markdown</h3>
-        <ul>
-          <li>Paragraphs, <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, <code>&gt; quotes</code></li>
-          <li>Lists (<code>-</code> or <code>1.</code>), sub-headings (<code>##</code>, <code>###</code>), tables</li>
-          <li>Links open in a new tab; images via <code>![alt](https://…)</code></li>
-          <li>Scripts and embedded HTML are stripped for safety.</li>
-        </ul>
-        <p class="hint">Highlighted systems are always labelled within the visible-stars radius and ignore the magnitude filter.
-          <b>Download template</b> gives you a starter file for the stars around your focus.</p>
+      <div id="loading" data-i18n="app.loading"></div>
+      <dialog id="lore-help" class="panel modal">
+        <form method="dialog"><button class="close" data-i18n-aria="app.close">×</button></form>
+        <div data-i18n-html="loreHelp.html"></div>
       </dialog>
-      <div id="credits">
-        Star data (CC BY-SA 4.0): <a href="https://codeberg.org/astronexus/athyg" target="_blank" rel="noopener">AT-HYG</a>
-        by David Nash, merged with GCNS (Smart+ 2021) &amp; CNS5 (Golovin+ 2023) via
-        <a href="https://doi.org/10.26093/cds/vizier" target="_blank" rel="noopener">VizieR, CDS</a>.
-        Uses data from ESA <a href="https://www.cosmos.esa.int/gaia" target="_blank" rel="noopener">Gaia</a>, processed by
-        <a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium" target="_blank" rel="noopener">DPAC</a>; also Hipparcos &amp; Tycho-2.
-      </div>
+      <dialog id="lore-modal" class="panel modal">
+        <form method="dialog"><button class="close" data-i18n-aria="app.close">×</button></form>
+        <div class="lore-content"></div>
+      </dialog>
+      <div id="credits" data-i18n-html="app.creditsHtml"></div>
     </div>
     <script type="module" src="./src/main.ts"></script>
   </body>

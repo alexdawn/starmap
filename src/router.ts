@@ -22,7 +22,7 @@ export class Router {
     // Surface worker failures as a route error instead of leaving the panel on "Plotting…".
     this.worker.onerror = (e) => {
       console.error('route worker error', e.message);
-      this.pending?.resolve({ ok: false, reason: `Route worker failed: ${e.message || 'unknown error'}` });
+      this.pending?.resolve({ ok: false, error: 'worker', detail: e.message || '?' });
       this.pending = null;
     };
     this.worker.onmessageerror = () => console.error('route worker message error');

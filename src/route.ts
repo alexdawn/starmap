@@ -38,7 +38,8 @@ export interface Route {
   total: number;
 }
 
-export type RouteOutcome = { ok: true; route: Route } | { ok: false; reason: string };
+export type RouteError = 'unknown' | 'same' | 'gaveUp' | 'noRoute' | 'worker';
+export type RouteOutcome = { ok: true; route: Route } | { ok: false; error: RouteError; detail?: string };
 
 const JUMP_COST = 1e6; // "fewest jumps" = jumps first, distance as the tie-break
 const MAX_EXPANSIONS = 400_000;
@@ -87,9 +88,9 @@ class MinHeap {
  */
 export function findRoute(data: RouteData, from: number, to: number, opt: RouteOptions): RouteOutcome {
   if (from === to || from < 0 || to < 0 || from >= data.systems.length || to >= data.systems.length) {
-    if (from !== to) return { ok: false, reason: 'Unknown start or destination.' };
+    if (from !== to) return { ok: false, error: 'unknown' };
   }
-  if (from === to) return { ok: false, reason: 'Start and destination are the same system.' };
+  if (from === to) return { ok: false, error: 'same' };
   const ns = data.systems.length;
   const px = new Float32Array(ns), py = new Float32Array(ns), pz = new Float32Array(ns);
   const J = opt.maxJump;
@@ -165,7 +166,7 @@ export function findRoute(data: RouteData, from: number, to: number, opt: RouteO
     if (u === to) break;
     closed[u] = 1;
     if (++expansions > MAX_EXPANSIONS || ((expansions & 1023) === 0 && performance.now() > deadline)) {
-      return { ok: false, reason: 'Search gave up (no route found quickly). The destination may be unreachable with these jump settings — try a longer jump or smaller clearance.' };
+      return { ok: false, error: 'gaveUp' };
     }
 
     const cand = nearby(u, bufU);
@@ -195,7 +196,7 @@ export function findRoute(data: RouteData, from: number, to: number, opt: RouteO
   }
 
   if (!Number.isFinite(g[to])) {
-    return { ok: false, reason: `No route with jumps ≤ ${J} pc that stay clear of other stars' wells. Try a longer jump or smaller clearance.` };
+    return { ok: false, error: 'noRoute' };
   }
   const systems: number[] = [];
   for (let s = to; s !== -1; s = prev[s]) systems.push(s);

@@ -31,8 +31,8 @@ Drag to orbit, scroll/pinch to zoom, click a star inside the radar to focus it.
 `S`/`Home` return to Sol, `H` hides the options, `/` focuses search. `#Sirius` in the URL deep-links a star.
 
 Routing: you have a **current location** (starts at Sol, remembered per browser). Clicking a star focuses
-it and plots a route from your location to it; **double-click** (or `M` / *Move here*) moves your location
-there, and finishing a fly-through moves you to the destination. Jumps are limited by *Max jump* and may
+it and plots a route from your location to it. The info panel's **Jump to** (or double-click / `M`) moves you
+there instantly, **Route to** plots the route even with auto-plotting off, and **Fly to** flies it; and finishing a fly-through moves you to the destination. Jumps are limited by *Max jump* and may
 not pass within a star's gravity well (*Star clearance*, scaled by mass, capped at 45% of a jump). Routes
 are computed in a Web Worker. `#route=Sol>Procyon` puts you at Sol looking at Procyon.
 
@@ -40,8 +40,16 @@ Clusters inside the map (Hyades, Coma Berenices, Ursa Major moving group) are ri
 objects beyond 100 pc (Pleiades, nearest neutron star and black hole, Orion Nebula…) are shown as
 direction markers at the map edge. Toggle both under Options → Display.
 
-Any option can be preset in the query string, e.g. `?visibleRadius=100&radarRadius=15&disk=false`.
-`O` toggles all overlays.
+Any option can be preset in the query string, e.g. `?visibleRadius=50&radarRadius=15&disk=false`.
+`O` toggles all overlays. Options are paged (‹ › or the pips, arrow keys when focused); on phones the open
+panel fills the screen with the map kept as a live preview above it (beside it in landscape), lore opens in
+a modal, and the info and route panels collapse to a summary line.
+
+## Text and translation
+
+Every user-facing string lives in `src/locale/en.ts` (static HTML uses `data-i18n*` attributes). Use
+`t('section.key', { param })` in code; plurals are `{ one, other }` entries keyed by `n`. To add a language,
+copy `en.ts` and call `setLocale(code, table)` from `src/i18n.ts` before the app starts.
 
 ## itch.io
 
@@ -82,11 +90,14 @@ any system. Territory is a power diagram (weighted Voronoi): each claimed system
 `distance² − reach²`, and nothing beyond every reach is claimed. Borders are flat and influence counts
 quadratically, so small changes (1.3 vs 1.0) already move borders noticeably. Claimed systems always keep
 their own faction. Three display styles to compare (Options → Territory): **(i)** tint stars and disks,
-**(ii)** slice on the compass disk, **(iii)** translucent 3D borders (marching cubes).
+**(ii)** slice on the compass disk, **(iii)** translucent 3D borders: each claimed system's sphere and each
+rival pair's power plane, clipped per pixel against neighbouring sites so seams are exact at any zoom.
 
 ## Fly-through
 
 Plan a route, then **▶ Fly route** (or `F`; `Esc` stops). Options → Fly-through sets the cruise speed as a
 fraction of c, which drives relativistic aberration (stars bunch forward), Doppler shift & beaming
 (blue/bright ahead, red/dim behind) and optional warp streaks. The HUD shows β, γ, and travel vs ship time.
+Toggles show the route line and label named stars near the ship (both drawn through the same aberration as
+the stars). Stars are drawn out to 25 pc in flight, since aberration would pile a 100 pc sphere into a white wall.
 `?fly` autoplays with a route link (`?fly&flyBeta=0.95#route=Sol>Vega`); `flyAt=<seconds>` starts part-way.

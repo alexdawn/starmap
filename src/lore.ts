@@ -1,6 +1,7 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import type { StarData } from './data';
+import { t } from './i18n';
 
 /**
  * Lore pack format (Markdown, one file for a whole campaign):
@@ -122,16 +123,16 @@ export function entryColor(pack: LorePack, e: LoreEntry): string {
 /** A starter file listing the systems nearest the focus, for GMs to fill in. */
 export function loreTemplate(data: StarData, systems: number[]): string {
   const out = [
-    'title: My Campaign',
+    `title: ${t('loreTemplate.title')}`,
     'tag capital: #ffd166',
     'tag danger: #ef476f',
     'faction Terran Compact: #4cc3ef',
     '',
-    '<!-- One "# Name" section per system. Optional "name:" renames it on the map, "tags:" highlights it. -->',
+    t('loreTemplate.comment'),
     '',
   ];
   for (const s of systems) {
-    out.push(`# ${data.systems[s].name}`, 'name: ', 'tags: ', 'faction: ', 'influence: 1', '', 'Describe this system…', '');
+    out.push(`# ${data.systems[s].name}`, 'name: ', 'tags: ', 'faction: ', 'influence: 1', '', t('loreTemplate.body'), '');
   }
   return out.join('\n');
 }

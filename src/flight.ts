@@ -244,3 +244,20 @@ export class Flight {
     return p;
   }
 }
+
+/** JS mirror of `relApparent` (aberration only), so labels sit on the stars as drawn in flight. */
+export function apparentPosition(p: THREE.Vector3, camPos: THREE.Vector3, vel: THREE.Vector3, beta: number, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(p);
+  if (beta <= 0) return out;
+  const rel = out.sub(camPos);
+  const d = rel.length();
+  if (d < 1e-6) return out.copy(p);
+  rel.divideScalar(d);
+  const c = rel.dot(vel);
+  const c2 = (c + beta) / (1 + beta * c);
+  const perp = rel.addScaledVector(vel, -c);
+  const pl = perp.length();
+  if (pl < 1e-6) return out.copy(p);
+  perp.multiplyScalar(Math.sqrt(Math.max(0, 1 - c2 * c2)) / pl).addScaledVector(vel, c2);
+  return perp.multiplyScalar(d).add(camPos);
+}

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
 import type { StarData } from './data';
 import type { LorePack } from './lore';
 
@@ -151,100 +150,138 @@ export function updateDiskSites(u: ReturnType<typeof diskTerritoryUniforms>, t: 
 
 // ------------------------------------------------------------------ (iii) 3D border shells
 
+/** Max other sites a border piece is clipped against (the nearest overlapping ones). */
+const MAX_NEIGHBOURS = 48;
+
 const shellVertex = /* glsl */ `
+varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vView;
 void main() {
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  vNormal = normalize(normalMatrix * normal);
-  vView = normalize(-mv.xyz);
-  gl_Position = projectionMatrix * mv;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vWorld = w.xyz;
+  vNormal = normalize(mat3(modelMatrix) * normal);
+  vView = normalize(cameraPosition - w.xyz);
+  gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
+/**
+ * Fragment shader shared by both border pieces. Power score of site i at p: |p − sᵢ|² − rᵢ².
+ * A sphere fragment survives if no other site's score is negative there (nothing else claims it).
+ * A plane fragment (border between sites A and B, where their scores are equal) survives if no
+ * other site scores lower. Seams between same-faction bubbles vanish exactly, at any zoom.
+ */
 const shellFragment = /* glsl */ `
 uniform vec3 uColor;
+uniform vec3 uBackColor;
 uniform float uOpacity;
+uniform vec4 uSelf;            // xyz site, w = r² (the score this fragment is compared against)
+uniform float uPlane;          // 0 sphere, 1 plane
+uniform vec4 uNbr[${MAX_NEIGHBOURS}];
+uniform int uNbrCount;
+varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vView;
 void main() {
+  vec3 d0 = vWorld - uSelf.xyz;
+  float own = uPlane > 0.5 ? dot(d0, d0) - uSelf.w : 0.0;
+  for (int i = 0; i < ${MAX_NEIGHBOURS}; i++) {
+    if (i >= uNbrCount) break;
+    vec3 d = vWorld - uNbr[i].xyz;
+    if (dot(d, d) - uNbr[i].w < own) discard;
+  }
   // Fresnel-style rim: faces seen edge-on glow, faces seen head-on stay nearly clear.
   float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.0);
-  gl_FragColor = vec4(uColor, uOpacity * (0.12 + 0.88 * rim));
+  vec3 col = gl_FrontFacing ? uColor : uBackColor;
+  gl_FragColor = vec4(col, uOpacity * (0.12 + 0.88 * rim));
 }`;
 
-/** One translucent iso-surface per faction, sampled on a grid covering every site's reach. */
+/** Translucent territory borders: clipped spheres around claimed systems and clipped planes between rivals. */
 export class TerritoryShells {
   readonly group = new THREE.Group();
+  private readonly opacity = { value: 0.5 };
   private readonly materials: THREE.ShaderMaterial[] = [];
+  private readonly geometries: THREE.BufferGeometry[] = [];
 
-  build(t: Territory | null, resolution = 72): void {
-    for (const child of [...this.group.children]) {
-      this.group.remove(child);
-      (child as THREE.Mesh).geometry.dispose();
-    }
+  build(t: Territory | null): void {
+    this.group.clear();
     for (const m of this.materials) m.dispose();
-    this.materials.length = 0;
+    for (const g of this.geometries) g.dispose();
+    this.materials.length = this.geometries.length = 0;
     if (!t) return;
 
-    const box = new THREE.Box3();
-    for (const s of t.sites) {
-      const r = Math.sqrt(s.r2);
-      box.expandByPoint(s.pos.clone().addScalar(r)).expandByPoint(s.pos.clone().subScalar(r));
-    }
-    const center = box.getCenter(new THREE.Vector3());
-    const half = (Math.max(...box.getSize(new THREE.Vector3()).toArray()) / 2) * 1.08 + 0.5;
-    const n = resolution, h = n / 2, F = t.factions.length;
+    const sites = t.sites;
+    const r = sites.map((s) => Math.sqrt(s.r2));
+    const overlaps = (a: number, b: number) => sites[a].pos.distanceTo(sites[b].pos) < r[a] + r[b];
+    // Neighbours that can clip site a: overlapping sites, deepest overlap first.
+    const nbrs = sites.map((_, a) =>
+      sites
+        .map((_, b) => b)
+        .filter((b) => b !== a && overlaps(a, b))
+        .sort((b, c) => sites[a].pos.distanceTo(sites[b].pos) - r[b] - (sites[a].pos.distanceTo(sites[c].pos) - r[c]))
+    );
+    const sphere = new THREE.SphereGeometry(1, 64, 40);
+    const disc = new THREE.CircleGeometry(1, 96);
+    this.geometries.push(sphere, disc);
 
-    const meshes = t.factions.map((f) => {
-      const mat = new THREE.ShaderMaterial({
-        uniforms: { uColor: { value: f.color.clone() }, uOpacity: { value: 0.5 } },
+    const material = (front: THREE.Color, back: THREE.Color, self: number, plane: boolean, clip: number[]) => {
+      const list = clip.slice(0, MAX_NEIGHBOURS);
+      const m = new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: front },
+          uBackColor: { value: back },
+          uOpacity: this.opacity,
+          uSelf: { value: new THREE.Vector4(sites[self].pos.x, sites[self].pos.y, sites[self].pos.z, sites[self].r2) },
+          uPlane: { value: plane ? 1 : 0 },
+          uNbr: { value: Array.from({ length: MAX_NEIGHBOURS }, (_, k) => {
+            const s = sites[list[k]];
+            return s ? new THREE.Vector4(s.pos.x, s.pos.y, s.pos.z, s.r2) : new THREE.Vector4();
+          }) },
+          uNbrCount: { value: list.length },
+        },
         vertexShader: shellVertex,
         fragmentShader: shellFragment,
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
-      this.materials.push(mat);
-      const mc = new MarchingCubes(n, mat, false, false, 120000);
-      mc.isolation = 0;
-      mc.position.copy(center);
-      mc.scale.setScalar(half);
-      mc.renderOrder = 6;
-      mc.frustumCulled = false;
-      return mc;
-    });
+      this.materials.push(m);
+      return m;
+    };
+    const colour = (k: number) => t.factions[sites[k].faction].color;
 
-    // Field per faction: its best (r² − d²) minus the best of any other faction, clamped at 0
-    // for "unclaimed". Positive exactly where that faction owns the point.
-    const g = new Float32Array(F);
-    for (let z = 0; z < n; z++) {
-      const wz = center.z + ((z - h) / h) * half;
-      for (let y = 0; y < n; y++) {
-        const wy = center.y + ((y - h) / h) * half;
-        for (let x = 0; x < n; x++) {
-          const wx = center.x + ((x - h) / h) * half;
-          g.fill(-Infinity);
-          for (const s of t.sites) {
-            const v = s.r2 - ((wx - s.pos.x) ** 2 + (wy - s.pos.y) ** 2 + (wz - s.pos.z) ** 2);
-            if (v > g[s.faction]) g[s.faction] = v;
-          }
-          const q = x + y * n + z * n * n;
-          for (let f = 0; f < F; f++) {
-            let other = 0;
-            for (let o = 0; o < F; o++) if (o !== f && g[o] > other) other = g[o];
-            // The cube polygoniser treats field < isolation as "inside", so negate.
-            meshes[f].field[q] = -(g[f] - other);
-          }
-        }
+    sites.forEach((s, a) => {
+      // Outer surface of the bubble (seen from outside in its own colour).
+      const mesh = new THREE.Mesh(sphere, material(colour(a), colour(a), a, false, nbrs[a]));
+      mesh.position.copy(s.pos);
+      mesh.scale.setScalar(r[a]);
+      mesh.renderOrder = 6;
+      this.group.add(mesh);
+
+      // Borders with rival factions: the power plane between two overlapping sites, as a disc
+      // covering the lens where both reach (|p − a|² − r_a² = |p − b|² − r_b² < 0).
+      for (const b of nbrs[a]) {
+        if (b < a || sites[b].faction === s.faction) continue;
+        const u = new THREE.Vector3().subVectors(sites[b].pos, s.pos);
+        const D = u.length();
+        u.divideScalar(D);
+        const along = (D * D + s.r2 - sites[b].r2) / (2 * D);
+        const rho2 = s.r2 - along * along;
+        if (rho2 <= 0) continue;
+        const clip = [...new Set([...nbrs[a], ...nbrs[b]])].filter((k) => k !== a && k !== b)
+          .sort((k, l) => sites[k].pos.distanceTo(s.pos) - sites[l].pos.distanceTo(s.pos));
+        // Normal points from a to b: from b's side you see a's wall in a's colour, and vice versa.
+        const plane = new THREE.Mesh(disc, material(colour(a), colour(b), a, true, clip));
+        plane.position.copy(s.pos).addScaledVector(u, along);
+        plane.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), u);
+        plane.scale.setScalar(Math.sqrt(rho2) * 1.01);
+        plane.renderOrder = 6;
+        this.group.add(plane);
       }
-    }
-    for (const mc of meshes) {
-      mc.update();
-      this.group.add(mc);
-    }
+    });
   }
 
   setOpacity(o: number): void {
-    for (const m of this.materials) m.uniforms.uOpacity.value = o;
+    this.opacity.value = o;
   }
 }

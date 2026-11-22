@@ -14,11 +14,14 @@ import { Markers } from './markers';
 import { LabelLayer, type LabelSpec } from './labels';
 import { defaultSettings, formatDistance, nearAlpha, PC_TO_LY, type Settings } from './settings';
 import { entryColor, fetchBundledLore, loadSavedLoreText, loreTemplate, parseLore, saveLoreText, type LorePack } from './lore';
-import { Flight, Streaks } from './flight';
+import { Flight, Streaks, apparentPosition, relativityGlsl, relativityUniforms } from './flight';
 import { buildTerritory, ownerColors, TerritoryShells, updateDiskSites, type Territory } from './territory';
+import { applyStaticStrings, t } from './i18n';
+import { OptionsPager } from './optionsPager';
 
 const GLIDE_MS = 900;
 const FOV = 50;
+const FLIGHT_RANGE = 25; // pc, star draw distance while flying
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const labelsEl = document.getElementById('labels') as HTMLDivElement;
@@ -31,13 +34,18 @@ const legendEl = document.getElementById('legend') as HTMLDivElement;
 const ROUTE_COLOR = 0xffb347;
 const LOCATION_KEY = 'starmap.location.v1';
 const loadingEl = document.getElementById('loading') as HTMLDivElement;
+const loreModal = document.getElementById('lore-modal') as HTMLDialogElement;
+/** Phones (portrait or landscape): compact panels, lore in a modal, full-screen options. */
+const COMPACT_QUERY = '(max-width: 700px), (max-height: 500px)';
+const isCompact = () => window.matchMedia(COMPACT_QUERY).matches;
 
 async function start(): Promise<void> {
+  applyStaticStrings();
   let data: StarData;
   try {
     data = await loadStars();
   } catch (err) {
-    loadingEl.textContent = `Could not load star data: ${(err as Error).message}`;
+    loadingEl.textContent = t('app.loadError', { error: (err as Error).message });
     throw err;
   }
   loadingEl.remove();
@@ -100,7 +108,16 @@ class StarMap {
   private flight: Flight | null = null;
   private flightSystems: number[] = [];
   private flightLegs: number[] = [];
+  /** Route drawn in flight, through the same aberration as the stars (thin line, subdivided legs). */
+  private readonly flightLine: THREE.Line;
+  private flightLabelSpecs: (LabelSpec & { pos: THREE.Vector3 })[] = [];
+  private flightWaypointSpecs: (LabelSpec & { pos: THREE.Vector3 })[] = [];
+  private readonly flightLabelsAt = new THREE.Vector3(Infinity, 0, 0);
   private toastTimer = 0;
+  private infoExpanded = false;
+  private routeListOpen = !isCompact();
+  private forcedRouteTo = -1; // system the user asked to route to while auto-plotting is off
+  private flyWhenReady = false;
 
   private readonly hoverRing = this.makeRing('pick-ring hover');
   private readonly focusRing = this.makeRing('pick-ring focus');
@@ -132,6 +149,27 @@ class StarMap {
     } catch { /* no storage */ }
     this.buildFeatureSpecs();
     this.streaks = new Streaks(data);
+    this.flightLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.ShaderMaterial({
+        uniforms: { ...relativityUniforms(), uColor: { value: new THREE.Color(ROUTE_COLOR) } },
+        vertexShader: /* glsl */ `
+          ${relativityGlsl}
+          void main() {
+            float D;
+            gl_Position = projectionMatrix * viewMatrix * vec4(relApparent(position, D), 1.0);
+          }`,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uColor;
+          void main() { gl_FragColor = vec4(uColor, 0.75); }`,
+        transparent: true,
+        depthWrite: false,
+      }),
+    );
+    this.flightLine.frustumCulled = false;
+    this.flightLine.renderOrder = 5;
+    this.flightLine.visible = false;
+    this.scene.add(this.flightLine);
     this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group, this.shells.group);
 
     starPosition(data, 0, this.solPos);
@@ -141,7 +179,7 @@ class StarMap {
     this.solLine.frustumCulled = false;
     this.solLine.renderOrder = 3;
     this.scene.add(this.solLine);
-    this.solSpec = { key: 'sol', world: this.solPos, text: 'Sol', cls: 'star sol', fixed: true, centred: false };
+    this.solSpec = { key: 'sol', world: this.solPos, text: t('labels.sol'), cls: 'star sol', fixed: true, centred: false };
     this.solPointer = document.createElement('div');
     this.solPointer.id = 'sol-pointer';
     this.solPointer.innerHTML = '<span class="arrow">➤</span><span class="text"></span>';
@@ -171,7 +209,7 @@ class StarMap {
     this.bindPointer();
     this.bindKeys();
     this.bindSearch();
-    window.addEventListener('resize', () => this.resize());
+    new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
     this.updateInfo();
     this.computeRoute();
@@ -201,6 +239,7 @@ class StarMap {
     if (!hash) return;
     const find = (name: string) => this.data.findStar(name);
     let name = hash;
+    let autoFly = false;
     // `#route=Sol>Wolf 359` sets a route and focuses its start.
     if (hash.startsWith('route=')) {
       const [a, b] = hash.slice(6).split('>').map(find);
@@ -209,11 +248,12 @@ class StarMap {
       this.location = this.data.system[a];
       name = this.data.name(b).toLowerCase();
       // `?fly` autoplays the fly-through (shareable "watch the trip" links).
-      if (new URLSearchParams(location.search).has('fly')) requestAnimationFrame(() => this.startFlight());
+      autoFly = new URLSearchParams(location.search).has('fly');
     }
     const i = find(name);
     if (i < 0) return;
     this.focusOn(i);
+    if (autoFly) this.flyWhenReady = true; // fly once the worker returns the route
     if (instant && this.glide) {
       this.glide.t0 = -Infinity;
       this.stepGlide(performance.now());
@@ -355,8 +395,8 @@ class StarMap {
       return {
         key: `feature-${k}`,
         world: pos,
-        text: far ? `${f.name} ➚` : f.name,
-        sub: `${f.kind} · ${formatDistance(f.dist, s.units)}${far ? ' (beyond map)' : ''}`,
+        text: f.name,
+        sub: t(far ? 'labels.featureFar' : 'labels.feature', { kind: t(`featureKinds.${f.kind}`), dist: formatDistance(f.dist, s.units) }),
         cls: far ? 'feature far' : 'feature',
         fixed: true,
         centred: true,
@@ -458,7 +498,7 @@ class StarMap {
     el.style.display = '';
     el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
     (el.firstElementChild as HTMLElement).style.transform = `rotate(${angle.toFixed(3)}rad)`;
-    (el.lastElementChild as HTMLElement).textContent = `Sol ${el.dataset.dist ?? ''}`;
+    (el.lastElementChild as HTMLElement).textContent = t('labels.solPointer', { dist: el.dataset.dist ?? '' });
   }
 
   private makeRing(cls: string): HTMLDivElement {
@@ -543,7 +583,10 @@ class StarMap {
       if ((e.target as HTMLElement).tagName === 'INPUT') return;
       if (e.key === 'Escape' && this.flight) { this.endFlight(false); return; }
       if (e.key === 'f' || e.key === 'F') { if (this.flight) this.endFlight(false); else this.startFlight(); }
-      if (e.key === 'h' || e.key === 'H') this.gui.show(this.gui._hidden);
+      if (e.key === 'h' || e.key === 'H') {
+        this.gui.show(this.gui._hidden);
+        document.body.classList.toggle('options-open', !this.gui._hidden && !this.gui._closed);
+      }
       if (e.key === 'o' || e.key === 'O') {
         this.settings.overlays = !this.settings.overlays;
         this.markersDirty = true;
@@ -623,26 +666,36 @@ class StarMap {
 
   private buildGui(): GUI {
     const s = this.settings;
-    const gui = new GUI({ title: 'Options' });
+    const gui = new GUI({ title: t('options.title') });
     const markers = () => { this.markersDirty = true; };
     const labels = () => { this.candidatesDirty = true; };
     const radar = () => { this.radarDirty = true; this.markersDirty = true; };
     const maxR = Math.max(1, this.data.maxDist);
+    const pages: { folder: GUI; name: string }[] = [];
+    const page = (key: Parameters<typeof t>[0]) => {
+      const name = t(key);
+      const folder = gui.addFolder(name);
+      pages.push({ folder, name });
+      return folder;
+    };
 
-    gui.add(s, 'overlays').name('Show overlays (O)').onChange(markers);
-    gui.add(s, 'showSol').name('Always show Sol');
+    const general = page('options.pages.general');
+    general.add(s, 'overlays').name(t('options.general.overlays')).onChange(markers);
+    general.add(s, 'showSol').name(t('options.general.showSol'));
+    general.add({ sol: () => this.focusOn(0) }, 'sol').name(t('options.general.returnToSol'));
 
-    const display = gui.addFolder('Display');
-    display.add(s, 'colour').name('Colour').onChange(markers);
-    display.add(s, 'luminosity').name('Size by luminosity');
-    display.add(s, 'starSize', 0.2, 4, 0.05).name('Star size');
-    display.add(s, 'nearFade', 0, 1, 0.01).name('Near-camera fade');
-    display.add(s, 'units', { Parsecs: 'pc', 'Light years': 'ly' }).name('Units').onChange(() => { radar(); labels(); this.updateInfo(); this.buildFeatureSpecs(); this.applyRoute(); });
-    display.add(s, 'labelDistances').name('Distances on labels').onChange(() => { labels(); this.applyRoute(); });
-    display.add(s, 'features').name('Clusters');
-    display.add(s, 'landmarks').name('Distant landmarks');
+    const display = page('options.pages.display');
+    display.add(s, 'colour').name(t('options.display.colour')).onChange(markers);
+    display.add(s, 'luminosity').name(t('options.display.luminosity'));
+    display.add(s, 'starSize', 0.2, 4, 0.05).name(t('options.display.starSize'));
+    display.add(s, 'nearFade', 0, 1, 0.01).name(t('options.display.nearFade'));
+    display.add(s, 'units', { [t('options.display.parsecs')]: 'pc', [t('options.display.lightYears')]: 'ly' }).name(t('options.display.units'))
+      .onChange(() => { radar(); labels(); this.updateInfo(); this.buildFeatureSpecs(); this.applyRoute(); });
+    display.add(s, 'labelDistances').name(t('options.display.labelDistances')).onChange(() => { labels(); this.applyRoute(); });
+    display.add(s, 'features').name(t('options.display.features'));
+    display.add(s, 'landmarks').name(t('options.display.landmarks'));
 
-    const range = gui.addFolder('Range (pc)');
+    const range = page('options.pages.range');
     // "Scale all" multiplies each range's base value, so ratios survive and moving it back undoes it
     // even after clamping. Editing an individual slider updates its base.
     type RangeKey = 'visibleRadius' | 'radarRadius' | 'labelRadius';
@@ -650,7 +703,7 @@ class StarMap {
     const base: Record<RangeKey, number> = { visibleRadius: s.visibleRadius, radarRadius: s.radarRadius, labelRadius: s.labelRadius };
     const master = { scale: 1 };
     const ctrls = {} as Record<RangeKey, Controller>;
-    range.add(master, 'scale', 0.2, 5, 0.01).name('Scale all').onChange(() => {
+    range.add(master, 'scale', 0.2, 5, 0.01).name(t('options.range.scale')).onChange(() => {
       const oldRadar = s.radarRadius;
       for (const k of Object.keys(base) as RangeKey[]) {
         s[k] = THREE.MathUtils.clamp(base[k] * master.scale, ...limits[k]);
@@ -665,59 +718,63 @@ class StarMap {
     const rangeCtrl = (k: RangeKey, name: string, after?: () => void) => {
       ctrls[k] = range.add(s, k, ...limits[k], 0.5).name(name).onChange((v: number) => { base[k] = v / master.scale; after?.(); });
     };
-    rangeCtrl('visibleRadius', 'Visible stars');
-    rangeCtrl('radarRadius', 'Radar & lines', radar);
-    rangeCtrl('labelRadius', 'Labels', labels);
-    range.add(s, 'maxLabels', 0, 200, 1).name('Max labels');
-    range.add(s, 'magLimit', -5, 20, 0.1).name('Abs. mag limit').onChange(() => { markers(); labels(); });
+    rangeCtrl('visibleRadius', t('options.range.visible'));
+    rangeCtrl('radarRadius', t('options.range.radar'), radar);
+    rangeCtrl('labelRadius', t('options.range.labels'), labels);
+    range.add(s, 'maxLabels', 0, 200, 1).name(t('options.range.maxLabels'));
+    range.add(s, 'magLimit', -5, 20, 0.1).name(t('options.range.magLimit')).onChange(() => { markers(); labels(); });
 
-    const r = gui.addFolder('Radar');
-    r.add(s, 'disk').name('Compass disk');
-    r.add(s, 'compass', { Names: 'names', Degrees: 'degrees', Off: 'off' }).name('Compass').onChange(radar);
-    r.add(s, 'rings').name('Distance rings').onChange(radar);
-    r.add(s, 'ringLabels').name('Ring labels').onChange(radar);
-    r.add(s, 'stems').name('Stems & feet').onChange(markers);
-    r.add(s, 'disks').name('Star disks').onChange(markers);
-    r.add(s, 'diskSize', 0.2, 3, 0.05).name('Disk size').onChange(markers);
-    r.add(s, 'radial', { Off: 'off', 'Along plane': 'plane', 'Direct to star': 'direct' }).name('Radial lines').onChange(markers);
+    const r = page('options.pages.radar');
+    r.add(s, 'disk').name(t('options.radar.disk'));
+    r.add(s, 'compass', { [t('options.radar.names')]: 'names', [t('options.radar.degrees')]: 'degrees', [t('options.radar.off')]: 'off' }).name(t('options.radar.compass')).onChange(radar);
+    r.add(s, 'rings').name(t('options.radar.rings')).onChange(radar);
+    r.add(s, 'ringLabels').name(t('options.radar.ringLabels')).onChange(radar);
+    r.add(s, 'stems').name(t('options.radar.stems')).onChange(markers);
+    r.add(s, 'disks').name(t('options.radar.disks')).onChange(markers);
+    r.add(s, 'diskSize', 0.2, 3, 0.05).name(t('options.radar.diskSize')).onChange(markers);
+    r.add(s, 'radial', { [t('options.radar.off')]: 'off', [t('options.radar.alongPlane')]: 'plane', [t('options.radar.direct')]: 'direct' }).name(t('options.radar.radial')).onChange(markers);
 
-    const rt = gui.addFolder('Routing');
+    const rt = page('options.pages.routing');
     const reroute = () => this.computeRoute();
-    rt.add(s, 'maxJump', 0.5, 10, 0.1).name('Max jump (pc)').onFinishChange(reroute);
-    rt.add(s, 'clearance', 0, 2, 0.05).name('Star clearance (pc)').onFinishChange(reroute);
-    rt.add(s, 'clearanceScale', { 'Scale with mass': 'mass', 'Scale with √mass': 'sqrt', 'Same for all': 'none' }).name('Clearance').onChange(reroute);
-    rt.add(s, 'prefer', { 'Shortest distance': 'distance', 'Fewest jumps': 'jumps' }).name('Prefer').onChange(reroute);
-    rt.add(s, 'autoRoute').name('Plot route to focus').onChange(reroute);
-    rt.add({ move: () => this.setLocation(this.data.system[this.focus]) }, 'move').name('Move here (M / double-click)');
+    rt.add(s, 'maxJump', 0.5, 10, 0.1).name(t('options.routing.maxJump')).onFinishChange(reroute);
+    rt.add(s, 'clearance', 0, 2, 0.05).name(t('options.routing.clearance')).onFinishChange(reroute);
+    rt.add(s, 'clearanceScale', { [t('options.routing.scaleMass')]: 'mass', [t('options.routing.scaleSqrt')]: 'sqrt', [t('options.routing.scaleNone')]: 'none' }).name(t('options.routing.clearanceScale')).onChange(reroute);
+    rt.add(s, 'prefer', { [t('options.routing.shortest')]: 'distance', [t('options.routing.fewest')]: 'jumps' }).name(t('options.routing.prefer')).onChange(reroute);
+    rt.add(s, 'autoRoute').name(t('options.routing.autoRoute')).onChange(reroute);
+    rt.add({ move: () => this.setLocation(this.data.system[this.focus]) }, 'move').name(t('options.routing.jumpHere'));
 
-    const fly = gui.addFolder('Fly-through');
-    fly.add({ go: () => this.startFlight() }, 'go').name('▶ Fly route (F)');
-    fly.add(s, 'flyBeta', 0, 0.995, 0.005).name('Speed (fraction of c)');
-    fly.add(s, 'flyLegSeconds', 1, 10, 0.5).name('Seconds per leg');
-    fly.add(s, 'aberration').name('Aberration');
-    fly.add(s, 'doppler').name('Doppler shift & beaming');
-    fly.add(s, 'streaks').name('Warp streaks');
-    fly.add(s, 'streakLength', 0.1, 4, 0.05).name('Streak length');
+    const fly = page('options.pages.fly');
+    fly.add({ go: () => this.startFlight() }, 'go').name(t('options.fly.go'));
+    fly.add(s, 'flyBeta', 0, 0.995, 0.005).name(t('options.fly.speed'));
+    fly.add(s, 'flyLegSeconds', 1, 10, 0.5).name(t('options.fly.legSeconds'));
+    fly.add(s, 'flyRouteLine').name(t('options.fly.routeLine'));
+    fly.add(s, 'flyLabels').name(t('options.fly.labels'));
+    fly.add(s, 'aberration').name(t('options.fly.aberration'));
+    fly.add(s, 'doppler').name(t('options.fly.doppler'));
+    fly.add(s, 'streaks').name(t('options.fly.streaks'));
+    fly.add(s, 'streakLength', 0.1, 4, 0.05).name(t('options.fly.streakLength'));
 
-    const lore = gui.addFolder('Lore');
-    lore.add(s, 'loreHighlights').name('Highlight lore systems');
-    lore.add({ help: () => (document.getElementById('lore-help') as HTMLDialogElement).showModal() }, 'help').name('Lore format help…');
-    lore.add({ load: () => this.pickLoreFile() }, 'load').name('Load lore file…');
-    lore.add({ tpl: () => this.downloadTemplate() }, 'tpl').name('Download template');
-    lore.add({ clear: () => this.clearLoadedLore() }, 'clear').name('Clear loaded lore');
-    lore.close();
+    const lore = page('options.pages.lore');
+    lore.add(s, 'loreHighlights').name(t('options.lore.highlights'));
+    lore.add({ help: () => (document.getElementById('lore-help') as HTMLDialogElement).showModal() }, 'help').name(t('options.lore.help'));
+    lore.add({ load: () => this.pickLoreFile() }, 'load').name(t('options.lore.load'));
+    lore.add({ tpl: () => this.downloadTemplate() }, 'tpl').name(t('options.lore.template'));
+    lore.add({ clear: () => this.clearLoadedLore() }, 'clear').name(t('options.lore.clear'));
 
-    const terr = gui.addFolder('Territory');
+    const terr = page('options.pages.territory');
     const reTerr = () => this.rebuildTerritory();
     const legend = () => { this.markersDirty = true; this.renderLegend(); };
-    terr.add(s, 'territoryReach', 0.5, 15, 0.5).name('Reach per influence (pc)').onFinishChange(reTerr);
-    terr.add(s, 'territoryTint').name('(i) Tint stars').onChange(legend);
-    terr.add(s, 'territoryDisk').name('(ii) Slice on disk').onChange(legend);
-    terr.add(s, 'territoryShells').name('(iii) 3D borders').onChange(legend);
-    terr.add(s, 'shellOpacity', 0.05, 1, 0.05).name('Border opacity');
-    terr.close();
+    terr.add(s, 'territoryReach', 0.5, 15, 0.5).name(t('options.territory.reach')).onFinishChange(reTerr);
+    terr.add(s, 'territoryTint').name(t('options.territory.tint')).onChange(legend);
+    terr.add(s, 'territoryDisk').name(t('options.territory.disk')).onChange(legend);
+    terr.add(s, 'territoryShells').name(t('options.territory.shells')).onChange(legend);
+    terr.add(s, 'shellOpacity', 0.05, 1, 0.05).name(t('options.territory.opacity'));
 
-    gui.add({ sol: () => this.focusOn(0) }, 'sol').name('Return to Sol (S)');
+    new OptionsPager(gui, pages);
+    // On phones the open panel takes over the screen, leaving the map as a live preview.
+    gui.onOpenClose((changed) => {
+      if (changed === gui) document.body.classList.toggle('options-open', !gui._closed);
+    });
     gui.close(); // start minimised
     return gui;
   }
@@ -726,80 +783,121 @@ class StarMap {
     const d = this.data;
     const i = this.focus;
     const s = this.settings;
-    const sys = d.systems[d.system[i]];
+    const sysIdx = d.system[i];
+    const sys = d.systems[sysIdx];
     const fromSol = starPosition(d, i, this.tmp).distanceTo(starPosition(d, 0, this.tmp2));
     const L = luminosity(d.absmag[i]);
+    const entry = this.lore?.entries.get(sysIdx);
+    const here = this.location === sysIdx;
     const rows: [string, string][] = [];
-    if (sys.members.length > 1) rows.push(['System', `${this.sysName(d.system[i])} (${sys.members.length} stars)`]);
-    if (d.spect(i)) rows.push(['Spectral type', d.spect(i)]);
-    else if (d.kind[i] === 1) rows.push(['Type', 'White dwarf (candidate)']);
-    else if (d.kind[i] === 2) rows.push(['Type', 'Brown dwarf (likely)']);
-    rows.push(['Abs. magnitude', d.absmag[i].toFixed(2)]);
-    rows.push(['Luminosity', `${L < 0.01 ? L.toExponential(1) : L.toPrecision(3)} L☉`]);
-    if (i !== 0) rows.push(['From Sol', formatDistance(fromSol, s.units)]);
-    if (this.location === d.system[i]) rows.push(['Location', 'You are here']);
+    const summary: string[] = [];
+    if (entry?.name) rows.push([t('info.catalogueName'), d.name(i)]);
+    if (sys.members.length > 1) rows.push([t('info.system'), t('info.systemValue', { name: this.sysName(sysIdx), n: sys.members.length })]);
+    const type = d.spect(i) || (d.kind[i] === 1 ? t('info.whiteDwarf') : d.kind[i] === 2 ? t('info.brownDwarf') : '');
+    if (type) {
+      rows.push([d.spect(i) ? t('info.spectralType') : t('info.type'), type]);
+      summary.push(type);
+    }
+    rows.push([t('info.absMag'), d.absmag[i].toFixed(2)]);
+    rows.push([t('info.luminosity'), `${L < 0.01 ? L.toExponential(1) : L.toPrecision(3)} L☉`]);
+    if (i !== 0) {
+      rows.push([t('info.fromSol'), formatDistance(fromSol, s.units)]);
+      summary.push(t('info.summaryFromSol', { dist: formatDistance(fromSol, s.units) }));
+    }
+    if (here) {
+      rows.push([t('info.location'), t('info.youAreHere')]);
+      summary.push(t('info.youAreHere'));
+    }
     const owner = this.territory?.ownerOfStar[i] ?? -1;
     if (owner >= 0) {
-      const claimed = this.territory!.sites.some((x) => x.system === d.system[i]);
-      rows.push(['Faction', `${this.territory!.factions[owner].name}${claimed ? '' : ' (territory)'}`]);
+      const claimed = this.territory!.sites.some((x) => x.system === sysIdx);
+      const name = this.territory!.factions[owner].name;
+      rows.push([t('info.faction'), claimed ? name : t('info.factionTerritory', { name })]);
     }
 
+    const el = (tag: string, cls = '', text = '') => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text) e.textContent = text;
+      return e;
+    };
     infoEl.replaceChildren();
-    const entry = this.lore?.entries.get(d.system[i]);
-    const h = document.createElement('h2');
-    h.textContent = entry?.name || d.name(i);
-    infoEl.appendChild(h);
-    if (entry?.name) rows.unshift(['Catalogue name', d.name(i)]);
-    const dl = document.createElement('dl');
-    for (const [k, v] of rows) {
-      const dt = document.createElement('dt');
-      dt.textContent = k;
-      const dd = document.createElement('dd');
-      dd.textContent = v;
-      dl.append(dt, dd);
-    }
+    infoEl.classList.toggle('expanded', this.infoExpanded);
+    const head = el('div', 'info-head');
+    head.appendChild(el('h2', '', entry?.name || d.name(i)));
+    // Phones show a one-line summary; the full table is behind this toggle.
+    const toggle = el('button', 'toggle', this.infoExpanded ? '▴' : '▾') as HTMLButtonElement;
+    toggle.setAttribute('aria-expanded', String(this.infoExpanded));
+    toggle.setAttribute('aria-label', t(this.infoExpanded ? 'info.hideDetails' : 'info.showDetails'));
+    toggle.addEventListener('click', () => { this.infoExpanded = !this.infoExpanded; this.updateInfo(); });
+    head.appendChild(toggle);
+    infoEl.appendChild(head);
+    infoEl.appendChild(el('p', 'summary', summary.join(' · ')));
+    const dl = el('dl', 'facts');
+    for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v));
     infoEl.appendChild(dl);
-    const buttons = document.createElement('div');
-    buttons.className = 'buttons';
-    const button = (text: string, onClick: () => void) => {
-      const b = document.createElement('button');
-      b.textContent = text;
+
+    const buttons = el('div', 'buttons');
+    const button = (text: string, title: string, onClick: () => void, cls = '') => {
+      const b = el('button', cls, text) as HTMLButtonElement;
+      b.title = title;
       b.addEventListener('click', onClick);
       buttons.appendChild(b);
     };
-    if (i !== 0) button('Return to Sol', () => this.focusOn(0));
-    const sysIdx = d.system[i];
-    if (this.location !== sysIdx) button('Move here', () => this.setLocation(sysIdx));
+    if (!here) {
+      button(t('info.jumpTo'), t('info.jumpToTitle'), () => this.setLocation(sysIdx));
+      button(t('info.routeTo'), t('info.routeToTitle'), () => this.routeToFocus());
+      button(t('info.flyTo'), t('info.flyToTitle'), () => this.flyToFocus(), 'primary');
+    }
+    if (entry) button(t('info.lore'), t('info.loreTitle'), () => this.openLoreModal(), 'lore-btn');
+    if (i !== 0) button(t('info.sol'), t('info.solTitle'), () => this.focusOn(0));
     infoEl.appendChild(buttons);
     this.renderLorePanel();
   }
 
-  private renderLorePanel(): void {
+  /** Lore for the focused system into `target`; false if it has none. */
+  private renderLoreContent(target: HTMLElement): boolean {
     const pack = this.lore;
     const entry = pack?.entries.get(this.data.system[this.focus]);
-    loreEl.hidden = !entry;
-    loreEl.replaceChildren();
-    if (!pack || !entry) return;
-    const tags = document.createElement('div');
-    tags.className = 'tags';
-    for (const t of entry.tags) {
-      const chip = document.createElement('span');
-      chip.className = 'tag';
-      chip.textContent = t;
-      chip.style.setProperty('--c', pack.tagColors.get(t) ?? '');
-      tags.appendChild(chip);
-    }
+    target.replaceChildren();
+    if (!pack || !entry) return false;
     if (pack.title) {
       const src = document.createElement('div');
       src.className = 'source';
       src.textContent = pack.title;
-      loreEl.appendChild(src);
+      target.appendChild(src);
     }
-    if (entry.tags.length) loreEl.appendChild(tags);
+    const heading = document.createElement('h2');
+    heading.className = 'lore-name';
+    heading.textContent = this.sysName(entry.system);
+    target.appendChild(heading);
+    if (entry.tags.length) {
+      const tags = document.createElement('div');
+      tags.className = 'tags';
+      for (const tag of entry.tags) {
+        const chip = document.createElement('span');
+        chip.className = 'tag';
+        chip.textContent = tag;
+        chip.style.setProperty('--c', pack.tagColors.get(tag) ?? '');
+        tags.appendChild(chip);
+      }
+      target.appendChild(tags);
+    }
     const body = document.createElement('div');
     body.className = 'body';
     body.innerHTML = entry.html; // sanitised by DOMPurify in parseLore
-    loreEl.appendChild(body);
+    target.appendChild(body);
+    return true;
+  }
+
+  /** Desktop: lore sits under the info panel. Phones: it opens in a modal from the Lore button. */
+  private renderLorePanel(): void {
+    loreEl.hidden = !this.renderLoreContent(loreEl);
+    if (loreModal.open && !this.renderLoreContent(loreModal.querySelector('.lore-content')!)) loreModal.close();
+  }
+
+  private openLoreModal(): void {
+    if (this.renderLoreContent(loreModal.querySelector('.lore-content')!)) loreModal.showModal();
   }
 
   // ---------------------------------------------------------------- lore
@@ -825,10 +923,9 @@ class StarMap {
     this.computeRoute();
     this.updateInfo();
     if (announce && this.lore) {
-      const n = this.lore.entries.size;
       const miss = this.lore.unmatched;
-      this.toast(`Loaded ${this.lore.title ?? source}: ${n} system${n === 1 ? '' : 's'}` +
-        (miss.length ? ` · not found: ${miss.slice(0, 5).join(', ')}${miss.length > 5 ? '…' : ''}` : ''));
+      const loaded = t('toast.loreLoaded', { title: this.lore.title ?? source, n: this.lore.entries.size });
+      this.toast(miss.length ? t('toast.loreNotFound', { message: loaded, names: miss.slice(0, 5).join(', ') + (miss.length > 5 ? '…' : '') }) : loaded);
     }
   }
 
@@ -860,7 +957,7 @@ class StarMap {
     saveLoreText(null);
     this.applyLore(null, '', false);
     void this.initLore();
-    this.toast('Cleared loaded lore');
+    this.toast(t('toast.loreCleared'));
   }
 
   private downloadTemplate(): void {
@@ -892,16 +989,16 @@ class StarMap {
   }
 
   private renderLegend(): void {
-    const t = this.territory;
+    const terr = this.territory;
     const s = this.settings;
     legendEl.replaceChildren();
-    legendEl.hidden = !t || !(s.territoryTint || s.territoryDisk || s.territoryShells);
-    if (!t || legendEl.hidden) return;
+    legendEl.hidden = !terr || !(s.territoryTint || s.territoryDisk || s.territoryShells);
+    if (!terr || legendEl.hidden) return;
     const h = document.createElement('h3');
-    h.textContent = 'Factions';
+    h.textContent = t('legend.heading');
     legendEl.appendChild(h);
-    t.factions.forEach((f, k) => {
-      const claimed = t.sites.filter((x) => x.faction === k).length;
+    terr.factions.forEach((f, k) => {
+      const claimed = terr.sites.filter((x) => x.faction === k).length;
       if (!claimed) return;
       const row = document.createElement('div');
       row.className = 'faction';
@@ -909,7 +1006,7 @@ class StarMap {
       row.textContent = f.name;
       const n = document.createElement('span');
       n.className = 'sub';
-      n.textContent = `${claimed} system${claimed === 1 ? '' : 's'}`;
+      n.textContent = t('legend.systems', { n: claimed });
       row.appendChild(n);
       legendEl.appendChild(row);
     });
@@ -927,7 +1024,7 @@ class StarMap {
   private startFlight(): void {
     const o = this.routeOutcome;
     if (!o?.ok || o.route.systems.length < 2) {
-      this.toast('Plan a route first: focus a star, “Route from here”, then “Route to here”.');
+      this.toast(t('flight.needRoute'));
       return;
     }
     const d = this.data;
@@ -943,6 +1040,7 @@ class StarMap {
     this.markers.group.visible = false;
     this.solLine.visible = false;
     if (this.routeLine) this.routeLine.visible = false;
+    this.buildFlightRoute(points);
     this.labels.update([], this.camera, this.width, this.height, 0);
     for (const el of [this.solPointer, this.focusRing, this.hoverRing]) el.style.display = 'none';
     document.body.classList.add('flying');
@@ -957,9 +1055,9 @@ class StarMap {
     const leg = last.leg;
     const dir = last.direction.clone();
     this.flight = null;
-    const all = [this.stars.uniforms, this.streaks.material.uniforms];
-    for (const u of all) u.uRel.value = 0;
+    for (const u of this.relUniforms()) u.uRel.value = 0;
     this.streaks.mesh.visible = false;
+    this.flightLine.visible = false;
     this.markers.group.visible = true;
     if (this.routeLine) this.routeLine.visible = true;
     this.controls.enabled = true;
@@ -989,7 +1087,7 @@ class StarMap {
     this.camera.updateMatrixWorld();
 
     const beta = s.flyBeta * pose.speed;
-    for (const u of [this.stars.uniforms, this.streaks.material.uniforms]) {
+    for (const u of this.relUniforms()) {
       u.uRel.value = 1;
       u.uCamPos.value.copy(pose.position);
       u.uVel.value.copy(pose.direction);
@@ -1002,8 +1100,11 @@ class StarMap {
     u.uNearFade.value = 0;
     u.uTerritoryTint.value = 0;
     this.shells.group.visible = false;
-    u.uVisRadius.value = s.visibleRadius;
-    u.uRadarRadius.value = s.visibleRadius; // no radar dimming in flight
+    // Aberration crowds everything towards the direction of travel, so a 100 pc sphere becomes a
+    // white wall; flights stay within a nearer shell.
+    const flyRange = Math.min(s.visibleRadius, FLIGHT_RANGE);
+    u.uVisRadius.value = flyRange;
+    u.uRadarRadius.value = flyRange; // no radar dimming in flight
     u.uMagLimit.value = s.magLimit;
     u.uUseColor.value = s.colour ? 1 : 0;
     u.uUseLum.value = s.luminosity ? 1 : 0;
@@ -1013,9 +1114,87 @@ class StarMap {
     su.uRange.value = Math.min(s.visibleRadius, 30);
     this.streaks.mesh.visible = s.streaks && pose.speed > 0.02;
 
+    this.flightLine.visible = s.flyRouteLine;
     this.renderer.render(this.scene, this.camera);
+    this.updateFlightLabels(pose.position, pose.direction, s.aberration ? beta : 0);
     this.updateHud(pose.leg, beta);
     if (pose.done) this.endFlight(true);
+  }
+
+  private relUniforms() {
+    return [this.stars.uniforms, this.streaks.material.uniforms, (this.flightLine.material as THREE.ShaderMaterial).uniforms];
+  }
+
+  /** Flight route line (legs subdivided so aberration can bend them) and waypoint labels. */
+  private buildFlightRoute(points: THREE.Vector3[]): void {
+    const SUB = 24;
+    const pts: number[] = [];
+    const p = new THREE.Vector3();
+    for (let k = 0; k + 1 < points.length; k++) {
+      for (let j = k === 0 ? 0 : 1; j <= SUB; j++) {
+        p.lerpVectors(points[k], points[k + 1], j / SUB);
+        pts.push(p.x, p.y, p.z);
+      }
+    }
+    this.flightLine.geometry.dispose();
+    this.flightLine.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    this.flightWaypointSpecs = this.flightSystems.map((sys, k) => ({
+      key: `fly-route-${sys}`,
+      pos: points[k],
+      world: new THREE.Vector3(),
+      text: this.sysName(sys),
+      sub: k === 0 ? undefined : t('labels.waypoint', { n: k }),
+      cls: 'star route',
+      fixed: true,
+      centred: false,
+    }));
+    this.flightLabelsAt.set(Infinity, 0, 0);
+  }
+
+  /** Label named and lore systems around the ship, at their aberrated (as drawn) positions. */
+  private updateFlightLabels(ship: THREE.Vector3, dir: THREE.Vector3, beta: number): void {
+    const s = this.settings;
+    const d = this.data;
+    const R = Math.max(2, s.labelRadius);
+    if (s.flyLabels && ship.distanceToSquared(this.flightLabelsAt) > (R * 0.15) ** 2) {
+      // Re-pick candidates only every so often: brightest (as seen from the ship) named primaries in range.
+      this.flightLabelsAt.copy(ship);
+      const p = new THREE.Vector3();
+      const items: { spec: LabelSpec & { pos: THREE.Vector3 }; mag: number }[] = [];
+      const route = new Set(this.flightSystems);
+      const consider = (star: number) => {
+        const sys = d.system[star];
+        if (route.has(sys) || d.systems[sys].primary !== star || d.absmag[star] > s.magLimit) return;
+        const dist = starPosition(d, star, p).distanceTo(ship);
+        if (dist > R * 1.2) return;
+        items.push({
+          mag: d.absmag[star] + 5 * Math.log10(Math.max(dist, 0.01) / 10),
+          spec: { key: `fly-${sys}`, pos: p.clone(), world: new THREE.Vector3(), text: this.sysName(sys), cls: this.loreStars.has(star) ? 'star lore' : 'star', color: this.lore ? this.loreColor(sys) : undefined },
+        });
+      };
+      for (let i = 0; i < d.nNamed; i++) consider(i);
+      for (const star of this.loreStars) if (star >= d.nNamed) consider(star);
+      items.sort((a, b) => a.mag - b.mag);
+      this.flightLabelSpecs = items.slice(0, s.maxLabels * 2).map((x) => x.spec);
+    }
+    const specs: LabelSpec[] = [];
+    const place = (spec: LabelSpec & { pos: THREE.Vector3 }) => apparentPosition(spec.pos, ship, dir, beta, spec.world);
+    if (s.flyRouteLine) for (const w of this.flightWaypointSpecs) { place(w); specs.push(w); }
+    if (s.flyLabels) {
+      for (const spec of this.flightLabelSpecs) {
+        const dist = spec.pos.distanceTo(ship);
+        spec.alpha = 1 - THREE.MathUtils.smoothstep(dist, R * 0.75, R * 1.2);
+        spec.sub = s.labelDistances ? formatDistance(dist, s.units) : undefined;
+        place(spec);
+        specs.push(spec);
+      }
+    }
+    this.labels.update(specs, this.camera, this.width, this.height, s.maxLabels);
+  }
+
+  private loreColor(sys: number): string | undefined {
+    const e = this.lore?.entries.get(sys);
+    return e && this.lore ? entryColor(this.lore, e) : undefined;
   }
 
   private updateHud(leg: number, beta: number): void {
@@ -1038,15 +1217,21 @@ class StarMap {
         hudEl.appendChild(div);
       }
       const stop = document.createElement('button');
-      stop.textContent = 'Stop (Esc)';
+      stop.textContent = t('flight.stop');
       stop.addEventListener('click', () => this.endFlight(false));
       hudEl.appendChild(stop);
     }
     const [legEl, speedEl, timeEl] = Array.from(hudEl.children) as HTMLElement[];
     const set = (el: HTMLElement, text: string) => { if (el.textContent !== text) el.textContent = text; };
-    set(legEl, `Leg ${leg + 1}/${legs.length}: ${from} → ${to} · ${formatDistance(legs[leg], s.units)}`);
-    set(speedEl, `β ${beta.toFixed(3)} · γ ${gamma(beta).toFixed(2)}`);
-    set(timeEl, `At ${cruise.toFixed(3)}c: leg ${legYears.toFixed(1)} y (ship ${(legYears / gamma(cruise)).toFixed(1)} y) · route ${totalYears.toFixed(1)} y (ship ${(totalYears / gamma(cruise)).toFixed(1)} y)`);
+    set(legEl, t('flight.leg', { n: leg + 1, total: legs.length, from, to, dist: formatDistance(legs[leg], s.units) }));
+    set(speedEl, t('flight.speed', { beta: beta.toFixed(3), gamma: gamma(beta).toFixed(2) }));
+    set(timeEl, t('flight.time', {
+      cruise: cruise.toFixed(3),
+      leg: legYears.toFixed(1),
+      legShip: (legYears / gamma(cruise)).toFixed(1),
+      total: totalYears.toFixed(1),
+      totalShip: (totalYears / gamma(cruise)).toFixed(1),
+    }));
   }
 
   // ---------------------------------------------------------------- location & routing
@@ -1068,9 +1253,10 @@ class StarMap {
   private computeRoute(): void {
     const from = this.location;
     const to = this.data.system[this.focus];
-    if (!this.settings.autoRoute || from === to) {
+    if (!(this.settings.autoRoute || this.forcedRouteTo === to) || from === to) {
       this.routeOutcome = null;
       this.routePending = false;
+      this.flyWhenReady = false;
       this.applyRoute();
       return;
     }
@@ -1081,7 +1267,35 @@ class StarMap {
       this.routeOutcome = outcome;
       this.routePending = false;
       this.applyRoute();
+      if (this.flyWhenReady) {
+        this.flyWhenReady = false;
+        if (outcome.ok) this.startFlight();
+      }
     });
+  }
+
+  /** Whether the current route runs from the current location to the focus. */
+  private routeReady(): boolean {
+    const o = this.routeOutcome;
+    if (this.routePending || !o?.ok) return false;
+    const sys = o.route.systems;
+    return sys[0] === this.location && sys[sys.length - 1] === this.data.system[this.focus];
+  }
+
+  /** "Route to": plot (even with auto-plotting off) and show the waypoint list. */
+  private routeToFocus(): void {
+    this.routeListOpen = true;
+    if (this.routeReady()) { this.renderRoutePanel(); return; }
+    this.forcedRouteTo = this.data.system[this.focus];
+    this.computeRoute();
+  }
+
+  /** "Fly to": fly the route to the focus, plotting it first if needed. */
+  private flyToFocus(): void {
+    if (this.routeReady()) { this.startFlight(); return; }
+    this.forcedRouteTo = this.data.system[this.focus];
+    this.flyWhenReady = true;
+    this.computeRoute();
   }
 
   /** Rebuild the route line, waypoint labels and panel from routeOutcome. */
@@ -1104,12 +1318,14 @@ class StarMap {
       const pos = starPosition(d, star, new THREE.Vector3());
       pts.push(pos.x, pos.y, pos.z);
       this.routeStars.add(star);
-      const leg = route && k > 0 ? `${k}${s.labelDistances ? `: +${formatDistance(route.legs[k - 1], s.units)}` : ''}` : '';
+      const leg = route && k > 0
+        ? s.labelDistances ? t('labels.waypointDist', { n: k, dist: formatDistance(route.legs[k - 1], s.units) }) : t('labels.waypoint', { n: k })
+        : '';
       this.routeSpecs.push({
         key: `route-${sys}`,
         world: pos,
         text: this.sysName(sys),
-        sub: k === 0 ? 'you are here' : leg,
+        sub: k === 0 ? t('labels.youAreHere') : leg,
         cls: k === 0 ? 'star route location' : 'star route',
         fixed: true,
         centred: false,
@@ -1134,29 +1350,43 @@ class StarMap {
     routeEl.hidden = false;
 
     const h = document.createElement('h3');
-    h.textContent = 'Route';
+    h.textContent = t('route.heading');
     routeEl.appendChild(h);
-    const line = (text: string, cls = '') => {
+    const line = (text: string, cls = '', parent: HTMLElement = routeEl) => {
       const p = document.createElement('p');
       p.className = cls;
       p.textContent = text;
-      routeEl.appendChild(p);
+      parent.appendChild(p);
     };
     const here = this.sysName(this.location);
     const target = d.system[this.focus];
     if (target === this.location) {
-      line(`You are at ${here}.`, 'ends');
-      line('Click a star to plot a route; double-click it (or “Move here”) to relocate.', 'hint');
+      line(t('route.youAreAt', { here }), 'ends');
+      line(t('route.idleHint'), 'hint');
       return;
     }
-    line(`${here} → ${this.sysName(target)}`, 'ends');
-    if (!s.autoRoute) { line('Route plotting is off (Options → Routing).', 'hint'); return; }
-    if (this.routePending) { line('Plotting route…', 'hint'); return; }
+    line(t('route.fromTo', { from: here, to: this.sysName(target) }), 'ends');
+    if (!s.autoRoute && this.forcedRouteTo !== target) { line(t('route.off'), 'hint'); return; }
+    if (this.routePending) { line(t('route.plotting'), 'hint'); return; }
     const o = this.routeOutcome;
     if (!o) return;
-    if (!o.ok) { line(o.reason, 'error'); return; }
+    if (!o.ok) {
+      line(t(`route.errors.${o.error}`, { maxJump: formatDistance(s.maxJump, s.units), detail: o.detail ?? '' }), 'error');
+      return;
+    }
     const r = o.route;
-    line(`${r.legs.length} jump${r.legs.length === 1 ? '' : 's'} · ${formatDistance(r.total, s.units)} · longest ${formatDistance(Math.max(...r.legs), s.units)}`, 'summary');
+    // The waypoint list folds away (closed by default on phones); the summary stays visible.
+    const details = document.createElement('details');
+    details.open = this.routeListOpen;
+    details.addEventListener('toggle', () => { this.routeListOpen = details.open; });
+    const summary = document.createElement('summary');
+    summary.className = 'summary';
+    summary.textContent = t('route.summary', {
+      jumps: t('route.jumps', { n: r.legs.length }),
+      total: formatDistance(r.total, s.units),
+      longest: formatDistance(Math.max(...r.legs), s.units),
+    });
+    details.appendChild(summary);
     const ol = document.createElement('ol');
     r.systems.forEach((sys, k) => {
       const li = document.createElement('li');
@@ -1166,32 +1396,37 @@ class StarMap {
       if (k > 0) {
         const dist = document.createElement('span');
         dist.className = 'sub';
-        dist.textContent = `+${formatDistance(r.legs[k - 1], s.units)}`;
+        dist.textContent = t('route.legDistance', { dist: formatDistance(r.legs[k - 1], s.units) });
         li.appendChild(dist);
       }
       li.addEventListener('click', () => this.focusOn(d.systems[sys].primary));
       ol.appendChild(li);
     });
-    routeEl.appendChild(ol);
+    details.appendChild(ol);
+    routeEl.appendChild(details);
     const fly = document.createElement('button');
     fly.className = 'fly';
-    fly.textContent = '▶ Fly route';
+    fly.textContent = t('route.fly');
     fly.addEventListener('click', () => this.startFlight());
     routeEl.appendChild(fly);
   }
 
   private resize(): void {
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    // The canvas is full-screen except while the phone options panel shrinks it to a preview.
+    this.width = canvas.clientWidth || window.innerWidth;
+    this.height = canvas.clientHeight || window.innerHeight;
     const pr = Math.min(window.devicePixelRatio, 2);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(this.width, this.height, false);
     this.camera.aspect = this.width / this.height;
+    // A shrunken canvas (phone options preview) keeps roughly the full-screen scale, as a window
+    // onto the middle of the map rather than a tiny copy of it.
+    this.camera.zoom = THREE.MathUtils.clamp(window.innerHeight / this.height, 1, 2);
     this.camera.updateProjectionMatrix();
     this.routeMat.resolution.set(this.width, this.height);
     const u = this.stars.uniforms;
     u.uPixelRatio.value = pr;
-    u.uViewScale.value = (this.height * pr) / (2 * Math.tan(THREE.MathUtils.degToRad(FOV) / 2));
+    u.uViewScale.value = (this.height * pr * this.camera.zoom) / (2 * Math.tan(THREE.MathUtils.degToRad(FOV) / 2));
   }
 }
 

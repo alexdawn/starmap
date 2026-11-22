@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PC_TO_LY, type CompassMode, type Units } from './settings';
 import { diskTerritoryGlsl, diskTerritoryUniforms } from './territory';
+import { t, type StringKey } from './i18n';
 
 export const RADAR_COLOR = 0x4cc3ef;
 
@@ -18,11 +19,11 @@ export function longitudeDir(lDeg: number, out = new THREE.Vector3()): THREE.Vec
   return out.set(Math.cos(l), 0, -Math.sin(l));
 }
 
-const CARDINALS: [number, string][] = [
-  [0, 'Coreward'],
-  [90, 'Spinward'],
-  [180, 'Rimward'],
-  [270, 'Trailing'],
+const CARDINALS: [number, StringKey][] = [
+  [0, 'compass.coreward'],
+  [90, 'compass.spinward'],
+  [180, 'compass.rimward'],
+  [270, 'compass.trailing'],
 ];
 
 function niceStep(radius: number): number {
@@ -140,8 +141,8 @@ export class Radar {
         this.anchors.push({
           key: `compass-${l}`,
           local: longitudeDir(l).multiplyScalar(radius * 1.07),
-          text: compass === 'names' ? name : `${l}°`,
-          sub: compass === 'names' ? `l ${l}°` : undefined,
+          text: compass === 'names' ? t(name) : t('compass.degrees', { deg: l }),
+          sub: compass === 'names' ? t('compass.degrees', { deg: l }) : undefined,
           cls: 'compass',
         });
       }
