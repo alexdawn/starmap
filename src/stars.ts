@@ -70,7 +70,8 @@ void main() {
 }
 `;
 
-const fragmentShader = /* glsl */ `
+/** Round star point with a core and halo; shared by the background sky. */
+export const starFragmentShader = /* glsl */ `
 varying vec3 vColor;
 varying float vAlpha;
 varying float vSize;
@@ -118,7 +119,7 @@ export class StarField {
         uPixelRatio: { value: 1 },
       },
       vertexShader,
-      fragmentShader,
+      fragmentShader: starFragmentShader,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,

@@ -20,6 +20,24 @@ export const enum StarKind {
   BrownDwarf = 2,
 }
 
+/** A confirmed exoplanet (NASA Exoplanet Archive). Missing values are null. */
+export interface Planet {
+  letter: string;
+  mass: number | null; // Earth masses
+  massIsMin: boolean; // M sin i from radial velocity: a lower limit
+  radius: number | null; // Earth radii, transiting planets only
+  period: number | null; // days
+  a: number | null; // semi-major axis, AU
+  eqTemp: number | null; // K
+  method: string;
+  year: number | null;
+}
+
+export interface PlanetHost {
+  host: string; // archive host name, e.g. "tau Cet"
+  planets: Planet[];
+}
+
 export interface StarData {
   count: number;
   maxDist: number;
@@ -30,6 +48,10 @@ export interface StarData {
   kind: Uint8Array; // StarKind
   system: Uint32Array; // system index per star
   systems: StarSystem[];
+  /** Exoplanet hosts by star index. */
+  planets: Map<number, PlanetHost>;
+  /** Number of known planets in each system (indexed by system). */
+  systemPlanets: Uint16Array;
   name(i: number): string;
   spect(i: number): string;
   /** Star index for an exact (case-insensitive) star or system name, or -1. */
@@ -46,6 +68,7 @@ interface StarsMeta {
   names: string[];
   spect: string[];
   systems: [string | null, number, number[]][];
+  planets?: [number, string, [string, number | null, boolean, number | null, number | null, number | null, number | null, string, number | null][]][];
 }
 
 async function fetchOk(url: string): Promise<Response> {
@@ -102,12 +125,24 @@ export async function loadStars(): Promise<StarData> {
     }
   }
 
+  const planets = new Map<number, PlanetHost>();
+  const systemPlanets = new Uint16Array(systems.length);
+  for (const [star, host, list] of meta.planets ?? []) {
+    planets.set(star, {
+      host,
+      planets: list.map(([letter, mass, massIsMin, radius, period, a, eqTemp, method, year]) => ({ letter, mass, massIsMin, radius, period, a, eqTemp, method, year })),
+    });
+    systemPlanets[system[star]] += list.length;
+  }
+
   // Name lookup: stored names and multi-star system names (Gaia ids are parsed on demand).
   const byName = new Map<string, number>();
   meta.names.forEach((nm, i) => { if (!byName.has(nm.toLowerCase())) byName.set(nm.toLowerCase(), i); });
   for (const sys of systems) {
     if (sys.members.length > 1 && !byName.has(sys.name.toLowerCase())) byName.set(sys.name.toLowerCase(), sys.primary);
   }
+  // Archive host names ("tau Cet", "TRAPPIST-1") are searchable too.
+  for (const [star, h] of planets) if (!byName.has(h.host.toLowerCase())) byName.set(h.host.toLowerCase(), star);
   const findStar = (q: string): number => {
     const key = q.trim().toLowerCase();
     const hit = byName.get(key);
@@ -122,7 +157,7 @@ export async function loadStars(): Promise<StarData> {
   let gaiaCache: string[] | null = null;
   const gaiaNames = () => (gaiaCache ??= Array.from(gaia, (g) => `Gaia DR3 ${g}`));
 
-  return { count: n, maxDist: meta.maxDist, nNamed, positions, absmag, colors, kind, system, systems, name, spect, findStar, gaiaNames };
+  return { count: n, maxDist: meta.maxDist, nNamed, positions, absmag, colors, kind, system, systems, planets, systemPlanets, name, spect, findStar, gaiaNames };
 }
 
 export function starPosition(data: StarData, i: number, out: THREE.Vector3): THREE.Vector3 {

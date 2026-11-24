@@ -15,7 +15,15 @@ writes (format v2):
                             u8[n]    kind: 0 star, 1 white dwarf, 2 brown dwarf
                             u64[n - nNamed]  Gaia DR3 source_id of the unnamed stars
   public/data/stars.json  { version, count, nNamed, maxDist, names[nNamed], spect[nNamed],
-                            systems: [[name|null, primary, [members]], ...] }  (multi-star only)
+                            systems: [[name|null, primary, [members]], ...],  (multi-star only)
+                            planets?: [[star, host, [planet, ...]], ...] }   (see --planets)
+
+With --planets (default data/raw/exoplanets.csv when present, from `npm run data:fetch-planets`),
+confirmed exoplanets from the NASA Exoplanet Archive (pscomppars) are matched to their host stars by
+Gaia DR3 id, then HIP, then HD, then position (within 60" and 25% in distance). Each planet is
+[letter, mass_earth|null, mass_is_minimum, radius_earth|null, period_days|null, a_au|null,
+ eq_temp_k|null, discovery_method, year]; the radius is kept only for transiting planets (the
+archive fills others from a mass-radius relation).
 
 Stars are ordered Sol, then named stars, then stars whose only designation is a
 Gaia DR3 id (their names are rebuilt in the app from the u64 section), each
@@ -166,6 +174,8 @@ def main():
     ap.add_argument("input", help="AT-HYG or HYGLike CSV (optionally .gz)")
     ap.add_argument("--max-dist", type=float, default=100.0, help="parsecs from Sol (default 100)")
     ap.add_argument("--out", default="public/data", help="output directory")
+    ap.add_argument("--planets", default="data/raw/exoplanets.csv",
+                    help="NASA Exoplanet Archive pscomppars CSV (skipped if missing; '' to disable)")
     args = ap.parse_args()
 
     stars = []
@@ -209,6 +219,10 @@ def main():
                 "kind": kind,
                 "gl": gl_base(row.get("gl")),
                 "proper": bool(row.get("proper")),
+                # Identifiers and direction for matching exoplanet hosts.
+                "ids": (gaia, row.get("hip") or "", row.get("hd") or ""),
+                "eq": (ex / dist, ey / dist, ez / dist),
+                "dist": dist,
             })
 
     # Make Sol index 0 so the app can rely on it.
@@ -260,6 +274,8 @@ def main():
                 break
         systems.append([None if name == stars[primary]["name"] else name, primary, members])
 
+    planets = match_planets(stars, args.planets) if args.planets and Path(args.planets).exists() else None
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -285,11 +301,86 @@ def main():
             "names": [s["name"] for s in stars[:n_named]],
             "spect": [s["spect"] for s in stars[:n_named]],
             "systems": systems,
+            **({"planets": planets} if planets is not None else {}),
         }, f, ensure_ascii=False, separators=(",", ":"))
 
     sizes = sum((out / x).stat().st_size for x in ("stars.bin", "stars.json")) / 1e6
     print(f"{n} stars ({n_named} named), {len(systems)} multi-star systems within {args.max_dist} pc "
           f"-> {out}/stars.bin, stars.json ({sizes:.1f} MB)", file=sys.stderr)
+
+
+def match_planets(stars, path):
+    """[[star index, host name, [planet, ...]], ...] for hosts found in `stars` (see the docstring)."""
+    by_id = ({}, {}, {})  # gaia, hip, hd -> star index
+    cells = {}  # coarse direction grid -> star indices, for the positional fallback
+    for i, s in enumerate(stars):
+        for k, v in enumerate(s["ids"]):
+            if v:
+                by_id[k].setdefault(v, i)
+        cells.setdefault(tuple(math.floor(c * 20) for c in s["eq"]), []).append(i)
+
+    hosts = {}
+    with open(path, encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            hosts.setdefault(row["hostname"], []).append(row)
+
+    def num(v):
+        x = fnum(v)
+        return None if x is None or math.isnan(x) else x
+
+    def rounded(v, digits=3):
+        x = num(v)
+        return None if x is None else float(f"{x:.{digits}g}")
+
+    max_sep = math.radians(60 / 3600)
+    out, misses = [], []
+    for host, rows in hosts.items():
+        r = rows[0]
+        star = None
+        for k, (col, prefix) in enumerate((("gaia_dr3_id", "Gaia DR3 "), ("hip_name", "HIP "), ("hd_name", "HD "))):
+            v = (r.get(col) or "").strip()
+            if v.startswith(prefix):
+                star = by_id[k].get(v[len(prefix):].strip().split()[0])
+                if star is not None:
+                    break
+        if star is None and num(r["ra"]) is not None and num(r["dec"]) is not None and num(r["sy_dist"]):
+            ra, dec, d = math.radians(num(r["ra"])), math.radians(num(r["dec"])), num(r["sy_dist"])
+            n = (math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec))
+            c = tuple(math.floor(x * 20) for x in n)
+            best = max_sep
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        for i in cells.get((c[0] + dx, c[1] + dy, c[2] + dz), ()):
+                            s = stars[i]
+                            sep = math.acos(max(-1.0, min(1.0, sum(a * b for a, b in zip(n, s["eq"])))))
+                            if sep < best and abs(s["dist"] - d) < 0.25 * d:
+                                best, star = sep, i
+        if star is None:
+            misses.append(host)
+            continue
+        planets = []
+        for p in rows:
+            transit = p["discoverymethod"] == "Transit"
+            year = num(p["disc_year"])
+            planets.append([
+                p["pl_letter"] or p["pl_name"],
+                rounded(p["pl_bmasse"]),
+                p["pl_bmassprov"] == "Msini",
+                rounded(p["pl_rade"]) if transit else None,
+                rounded(p["pl_orbper"], 4),
+                rounded(p["pl_orbsmax"]),
+                rounded(p["pl_eqt"]),
+                p["discoverymethod"],
+                int(year) if year else None,
+            ])
+        planets.sort(key=lambda q: (q[4] is None, q[4] or 0, q[0]))  # inner to outer
+        out.append([star, host, planets])
+    out.sort()
+    n_planets = sum(len(h[2]) for h in out)
+    print(f"planets: {n_planets} around {len(out)} hosts matched; {len(misses)} hosts not in the map "
+          f"(e.g. {', '.join(misses[:8])})", file=sys.stderr)
+    return out
 
 
 if __name__ == "__main__":

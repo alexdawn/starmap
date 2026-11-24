@@ -7,8 +7,10 @@ import GUI, { type Controller } from 'lil-gui';
 import type { RouteOutcome } from './route';
 import { Router } from './router';
 import { FEATURES, FeatureRings, featurePosition } from './features';
-import { isHabitableDwarf, loadStars, luminosity, starPosition, type StarData } from './data';
+import { isHabitableDwarf, loadStars, luminosity, starPosition, type Planet, type StarData } from './data';
 import { StarField } from './stars';
+import { loadSky, SkyField } from './sky';
+import { PlanetRings } from './planets';
 import { Radar } from './radar';
 import { Markers } from './markers';
 import { LabelLayer, type LabelSpec } from './labels';
@@ -60,6 +62,9 @@ class StarMap {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly stars: StarField;
+  private sky: SkyField | null = null; // naked-eye stars beyond the map, loaded after start-up
+  private skySpecs: LabelSpec[] = [];
+  private readonly planetRings: PlanetRings;
   private readonly radar = new Radar();
   private readonly markers = new Markers();
   private readonly labels = new LabelLayer(labelsEl);
@@ -146,6 +151,7 @@ class StarMap {
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 5000);
 
     this.stars = new StarField(data);
+    this.planetRings = new PlanetRings(data, this.stars);
     this.router = new Router(data);
     this.location = data.system[0];
     try {
@@ -176,7 +182,14 @@ class StarMap {
     this.flightLine.renderOrder = 5;
     this.flightLine.visible = false;
     this.scene.add(this.flightLine);
-    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group, this.shells.group);
+    this.scene.add(this.radar.group, this.markers.group, this.stars.points, this.streaks.mesh, this.featureRings.group, this.shells.group, this.planetRings.points);
+    void loadSky().then((sky) => {
+      if (!sky) return;
+      this.sky = new SkyField(sky);
+      this.sky.uniforms.uPixelRatio.value = this.stars.uniforms.uPixelRatio.value;
+      this.scene.add(this.sky.points);
+      this.buildSkySpecs();
+    });
 
     starPosition(data, 0, this.solPos);
     const solGeo = new THREE.BufferGeometry();
@@ -336,6 +349,9 @@ class StarMap {
     u.uShowSol.value = s.showSol ? 1 : 0;
     u.uTerritoryTint.value = s.territoryTint && this.territory ? 1 : 0;
     this.markers.setView(camDist, s.nearFade);
+    this.planetRings.points.visible = s.planetTags;
+    this.planetRings.showFar = s.labelFilter === 'planets';
+    this.updateSky();
 
     const showSolLine = s.showSol && this.data.system[this.focus] !== this.data.system[0];
     this.solLine.visible = showSolLine;
@@ -411,9 +427,46 @@ class StarMap {
     });
   }
 
-  /** Star-label filter: with "habitable", only systems with an F–K main-sequence member are labelled. */
+  /**
+   * Star-label filter: with "habitable", only systems with an F–K main-sequence member are labelled;
+   * with "planets", only systems with known exoplanets.
+   */
   private passesLabelFilter(sys: number): boolean {
-    return this.settings.labelFilter === 'all' || this.data.systems[sys].members.some((i) => isHabitableDwarf(this.data, i));
+    switch (this.settings.labelFilter) {
+      case 'habitable': return this.data.systems[sys].members.some((i) => isHabitableDwarf(this.data, i));
+      case 'planets': return this.data.systemPlanets[sys] > 0;
+      default: return true;
+    }
+  }
+
+  /** Planet tag class for a star label ('' when the system has no known planets or tags are off). */
+  private planetCls(sys: number): string {
+    return this.settings.planetTags && this.data.systemPlanets[sys] > 0 ? ' planets' : '';
+  }
+
+  // ---------------------------------------------------------------- background sky
+
+  private updateSky(): void {
+    if (!this.sky) return;
+    const s = this.settings;
+    this.sky.points.visible = s.sky;
+    const u = this.sky.uniforms;
+    u.uUseColor.value = s.colour ? 1 : 0;
+    u.uSizeScale.value = s.starSize;
+  }
+
+  /** Labels for the brightest named background stars (as seen from Sol). */
+  private buildSkySpecs(): void {
+    const sky = this.sky;
+    if (!sky) return;
+    const items: { spec: LabelSpec; mag: number }[] = [];
+    for (const [i, name] of sky.data.names) {
+      const mag = sky.apparentMag(i, this.solPos);
+      if (mag > 2.6) continue;
+      items.push({ mag, spec: { key: `sky-${i}`, world: sky.position(i), text: name, cls: 'star sky' } });
+    }
+    items.sort((a, b) => a.mag - b.mag);
+    this.skySpecs = items.map((x) => x.spec);
   }
 
   /** Display name for a system: the lore rename if any, else the catalogue name. */
@@ -451,7 +504,8 @@ class StarMap {
     for (const r of this.radarSpecs) r.world.copy(r.local).add(this.center);
     for (const spec of this.starSpecs) {
       spec.alpha = spec.star === this.focus ? 1 : nearAlpha(this.depthOf(spec.world), camDist, s.nearFade);
-      spec.cls = spec.star === this.focus ? 'star focus' : spec.star === this.hover || this.data.system[this.hover] === this.data.system[spec.star] ? 'star hovered' : 'star';
+      spec.cls = (spec.star === this.focus ? 'star focus' : spec.star === this.hover || this.data.system[this.hover] === this.data.system[spec.star] ? 'star hovered' : 'star')
+        + this.planetCls(this.data.system[spec.star]);
     }
     const d = this.data;
     const solSys = d.system[0];
@@ -483,7 +537,8 @@ class StarMap {
       this.solPointer.dataset.dist = solDist;
       specs.push(this.solSpec);
     }
-    this.labels.update([...specs, ...starSpecs], this.camera, this.width, this.height, s.maxLabels);
+    const skySpecs = s.sky && s.overlays && s.skyLabels ? this.skySpecs : [];
+    this.labels.update([...specs, ...starSpecs, ...skySpecs], this.camera, this.width, this.height, s.maxLabels);
     this.updateSolPointer(showSol);
     this.placeRing(this.focusRing, this.focus);
     this.placeRing(this.hoverRing, this.hover);
@@ -640,6 +695,9 @@ class StarMap {
         }
       }
       const renamed: number[] = [];
+      for (const [star, h] of this.data.planets) {
+        if (renamed.length < 4 && h.host.toLowerCase().includes(q) && h.host !== this.data.name(star)) renamed.push(star);
+      }
       if (this.lore) {
         for (const e of this.lore.entries.values()) {
           if (e.name && e.name.toLowerCase().includes(q)) renamed.push(this.data.systems[e.system].primary);
@@ -651,7 +709,9 @@ class StarMap {
         const li = document.createElement('li');
         const name = document.createElement('span');
         const alias = this.lore?.entries.get(this.data.system[i])?.name;
-        name.textContent = alias ? `${alias} (${this.data.name(i)})` : this.data.name(i);
+        const host = this.data.planets.get(i)?.host;
+        const other = alias ?? (host && host !== this.data.name(i) && host.toLowerCase().includes(q) ? host : undefined);
+        name.textContent = other ? `${other} (${this.data.name(i)})` : this.data.name(i);
         const dist = document.createElement('span');
         dist.className = 'sub';
         dist.textContent = formatDistance(starPosition(this.data, i, p).distanceTo(solPos), this.settings.units);
@@ -708,10 +768,17 @@ class StarMap {
     display.add(s, 'units', { [t('options.display.parsecs')]: 'pc', [t('options.display.lightYears')]: 'ly' }).name(t('options.display.units'))
       .onChange(() => { radar(); labels(); this.updateInfo(); this.buildFeatureSpecs(); this.applyRoute(); });
     display.add(s, 'labelDistances').name(t('options.display.labelDistances')).onChange(() => { labels(); this.applyRoute(); });
-    display.add(s, 'labelFilter', { [t('options.display.labelAll')]: 'all', [t('options.display.labelHabitable')]: 'habitable' }).name(t('options.display.labelFilter'))
+    display.add(s, 'labelFilter', {
+      [t('options.display.labelAll')]: 'all',
+      [t('options.display.labelHabitable')]: 'habitable',
+      [t('options.display.labelPlanets')]: 'planets',
+    }).name(t('options.display.labelFilter'))
       .onChange(() => { labels(); this.flightLabelsAt.set(Infinity, 0, 0); });
     display.add(s, 'features').name(t('options.display.features'));
     display.add(s, 'landmarks').name(t('options.display.landmarks'));
+    display.add(s, 'planetTags').name(t('options.display.planetTags'));
+    display.add(s, 'sky').name(t('options.display.sky'));
+    display.add(s, 'skyLabels').name(t('options.display.skyLabels'));
 
     const range = page('options.pages.range');
     // "Scale all" multiplies each range's base value, so ratios survive and moving it back undoes it
@@ -800,6 +867,41 @@ class StarMap {
     return gui;
   }
 
+  /** Known exoplanets of a system, grouped by host star, inner to outer. */
+  private planetList(sysIdx: number): HTMLElement {
+    const d = this.data;
+    const units = (v: number | null, unit: string, digits = 3) => (v === null ? null : `${Number(v.toPrecision(digits))} ${unit}`);
+    const describe = (p: Planet) => [
+      p.mass === null ? null : t(p.massIsMin ? 'info.planetMassMin' : 'info.planetMass', { mass: units(p.mass, 'M⊕')! }),
+      units(p.radius, 'R⊕'),
+      p.period === null ? null : p.period < 1000 ? units(p.period, t('info.days')) : units(p.period / 365.25, t('info.years')),
+      units(p.a, 'AU'),
+      units(p.eqTemp, 'K'),
+    ].filter(Boolean).join(' · ');
+    const box = document.createElement('div');
+    box.className = 'planets';
+    const hosts = d.systems[sysIdx].members.filter((m) => d.planets.has(m));
+    for (const m of hosts) {
+      const h = d.planets.get(m)!;
+      const head = document.createElement('div');
+      head.className = 'planet-host';
+      head.textContent = t('info.planetsOf', { host: h.host });
+      box.appendChild(head);
+      const ul = document.createElement('ul');
+      for (const p of h.planets) {
+        const li = document.createElement('li');
+        const name = document.createElement('span');
+        name.className = 'planet-name';
+        name.textContent = p.letter;
+        li.title = t('info.planetDiscovery', { method: p.method, year: p.year ?? '?' });
+        li.append(name, document.createTextNode(describe(p) || '—'));
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+    return box;
+  }
+
   private updateInfo(): void {
     const d = this.data;
     const i = this.focus;
@@ -829,6 +931,11 @@ class StarMap {
       rows.push([t('info.location'), t('info.youAreHere')]);
       summary.push(t('info.youAreHere'));
     }
+    const nPlanets = d.systemPlanets[sysIdx];
+    if (nPlanets) {
+      rows.push([t('info.planets'), String(nPlanets)]);
+      summary.push(t('info.summaryPlanets', { n: nPlanets }));
+    }
     const owner = this.territory?.ownerOfStar[i] ?? -1;
     if (owner >= 0) {
       const claimed = this.territory!.sites.some((x) => x.system === sysIdx);
@@ -857,6 +964,7 @@ class StarMap {
     const dl = el('dl', 'facts');
     for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v));
     infoEl.appendChild(dl);
+    if (nPlanets) infoEl.appendChild(this.planetList(sysIdx));
 
     const buttons = el('div', 'buttons');
     const button = (text: string, title: string, onClick: () => void, cls = '') => {
@@ -1162,6 +1270,8 @@ class StarMap {
     u.uUseColor.value = s.colour ? 1 : 0;
     u.uUseLum.value = s.luminosity ? 1 : 0;
     u.uSizeScale.value = s.starSize;
+    this.planetRings.points.visible = false;
+    this.updateSky();
     const su = this.streaks.material.uniforms;
     su.uStreak.value = s.streakLength * 2.5 * pose.speed * pose.speed * Math.max(0.3, s.flyBeta);
     su.uRange.value = Math.min(s.visibleRadius, 30);
@@ -1175,7 +1285,9 @@ class StarMap {
   }
 
   private relUniforms() {
-    return [this.stars.uniforms, this.streaks.material.uniforms, (this.flightLine.material as THREE.ShaderMaterial).uniforms];
+    const list = [this.stars.uniforms, this.streaks.material.uniforms, (this.flightLine.material as THREE.ShaderMaterial).uniforms];
+    if (this.sky) list.push(this.sky.uniforms);
+    return list;
   }
 
   /** Flight route line (legs subdivided so aberration can bend them) and waypoint labels. */
@@ -1222,7 +1334,7 @@ class StarMap {
         if (dist > R * 1.2) return;
         items.push({
           mag: d.absmag[star] + 5 * Math.log10(Math.max(dist, 0.01) / 10),
-          spec: { key: `fly-${sys}`, pos: p.clone(), world: new THREE.Vector3(), text: this.sysName(sys), cls: this.loreStars.has(star) ? 'star lore' : 'star', color: this.lore ? this.loreColor(sys) : undefined },
+          spec: { key: `fly-${sys}`, pos: p.clone(), world: new THREE.Vector3(), text: this.sysName(sys), cls: (this.loreStars.has(star) ? 'star lore' : 'star') + this.planetCls(sys), color: this.lore ? this.loreColor(sys) : undefined },
         });
       };
       for (let i = 0; i < d.nNamed; i++) consider(i);
@@ -1479,6 +1591,7 @@ class StarMap {
     this.routeMat.resolution.set(this.width, this.height);
     const u = this.stars.uniforms;
     u.uPixelRatio.value = pr;
+    if (this.sky) this.sky.uniforms.uPixelRatio.value = pr;
     u.uViewScale.value = (this.height * pr * this.camera.zoom) / (2 * Math.tan(THREE.MathUtils.degToRad(FOV) / 2));
   }
 }

@@ -31,7 +31,7 @@ data source ideally something already mapped to xyz and a dataset that focuses o
 
 good plan please implement
 
-## polish
+## done
 
 * UI is too cluttered on mobile some suggestions:
   * the options menu instead of an accordion needs to show one section at a time with arrow buttons left right and a short summary "settings 1/5" or better yet a progress pip or indicator that shows how many pages there are.
@@ -47,8 +47,13 @@ good plan please implement
 * keep the 100pc unaltered for fly throughs, the white wall is a cool effect
 * remove the dotted circle/ellipses for clusters in fly through
 * toggle for faction legend
-* star label filter for only habitable main sequence stars
 * clear loaded lore should clear all lore even the placeholder
 * drop down to support more than one lore.md
 * at some aspect ratios the star search looks a little weird when pushed to the top middle (problem is it is top middle of the right 2/3rds of the screen, and no borders align with either the left pane or the options drop down)
 * put the credits in the general options if screen is too small to show credits on map
+
+## polish
+
+* star label filter for only habitable main sequence stars (also applies for disk highlights)
+* toggle each faction within the legend
+* get some common lore settings

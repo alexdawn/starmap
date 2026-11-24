@@ -3,7 +3,7 @@ export type CompassMode = 'names' | 'degrees' | 'off';
 export type RadialMode = 'off' | 'plane' | 'direct';
 export type RoutePreference = 'distance' | 'jumps';
 export type ClearanceScale = 'none' | 'sqrt' | 'mass';
-export type LabelFilter = 'all' | 'habitable';
+export type LabelFilter = 'all' | 'habitable' | 'planets';
 
 export interface Settings {
   // Master toggles
@@ -19,6 +19,9 @@ export interface Settings {
   labelFilter: LabelFilter; // which stars get name labels (the focus, lore and route stars always do)
   features: boolean; // clusters inside the map
   landmarks: boolean; // notable objects beyond the map edge
+  planetTags: boolean; // ring and label mark on stars with known exoplanets
+  sky: boolean; // background layer: naked-eye stars beyond the map
+  skyLabels: boolean; // names of the brightest background stars
   // Range (all in parsecs)
   visibleRadius: number;
   radarRadius: number;
@@ -75,6 +78,9 @@ export function defaultSettings(maxDist: number): Settings {
     labelFilter: 'all',
     features: true,
     landmarks: true,
+    planetTags: true,
+    sky: true,
+    skyLabels: true,
     visibleRadius: Math.min(maxDist, 100),
     radarRadius: 5,
     labelRadius: 5,

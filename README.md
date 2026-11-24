@@ -21,6 +21,10 @@ npm run data:fetch-full   # full AT-HYG v4.0 (200 MB gz) -> data/raw/
 npm run data:merge        # + GCNS & CNS5 from VizieR -> data/merged/merged_100pc.csv.gz
 npm run data:build        # -> public/data (100 pc, ~297k stars, 8.5 MB)
 npm run data:build-athyg  # AT-HYG only instead (~52k stars, less complete beyond ~25 pc)
+npm run data:fetch        # HYGLike subset (for the background sky) -> data/raw/hyglike.csv.gz
+npm run data:sky          # -> public/data/sky.json (naked-eye stars beyond 100 pc, ~5k, 200 kB)
+npm run data:fetch-planets  # NASA Exoplanet Archive hosts within 110 pc -> data/raw/exoplanets.csv
+                            # (data:build then matches them to stars and adds them to stars.json)
 # small prototype set instead:
 npm run data:fetch && npm run data:build-small   # HYGLike subset, 20 pc
 ```
@@ -35,6 +39,17 @@ it and plots a route from your location to it. The info panel's **Jump to** (or 
 there instantly, **Route to** plots the route even with auto-plotting off, and **Fly to** flies it; and finishing a fly-through moves you to the destination. Jumps are limited by *Max jump* and may
 not pass within a star's gravity well (*Star clearance*, scaled by mass, capped at 45% of a jump). Routes
 are computed in a Web Worker. `#route=Sol>Procyon` puts you at Sol looking at Procyon.
+
+Stars with confirmed exoplanets ([NASA Exoplanet Archive](https://exoplanetarchive.ipac.caltech.edu/),
+~1,600 planets around ~1,100 hosts) get a teal ring and a ◯ after their label; the info panel lists the planets
+(mass, ≥ for RV minimum masses, radius for transiting planets, period, orbit, equilibrium temperature), archive host
+names such as `TRAPPIST-1` are searchable, and *Label stars → With planets* labels only host systems and shows rings
+across the whole visible sphere rather than just around the radar.
+
+The *background sky* layer (Options → Display) adds the ~4,950 naked-eye stars (V ≤ 6.5) that lie beyond 100 pc,
+about half the stars visible from Earth, including Rigel, Betelgeuse, Deneb and most of Orion. They sit at their true
+positions (capped at 2,500 pc), are sized by apparent magnitude from the camera, and are not selectable or routable;
+the brightest as seen from Sol are labelled in italics.
 
 Clusters inside the map (Hyades, Coma Berenices, Ursa Major moving group) are ringed and labelled; notable
 objects beyond 100 pc (Pleiades, nearest neutron star and black hole, Orion Nebula…) are shown as

@@ -17,7 +17,8 @@ export const en = {
       'by David Nash, merged with GCNS (Smart+ 2021) &amp; CNS5 (Golovin+ 2023) via ' +
       '<a href="https://doi.org/10.26093/cds/vizier" target="_blank" rel="noopener">VizieR, CDS</a>. ' +
       'Uses data from ESA <a href="https://www.cosmos.esa.int/gaia" target="_blank" rel="noopener">Gaia</a>, processed by ' +
-      '<a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium" target="_blank" rel="noopener">DPAC</a>; also Hipparcos &amp; Tycho-2.',
+      '<a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium" target="_blank" rel="noopener">DPAC</a>; also Hipparcos &amp; Tycho-2. ' +
+      'Exoplanets: <a href="https://exoplanetarchive.ipac.caltech.edu/" target="_blank" rel="noopener">NASA Exoplanet Archive</a>.',
   },
 
   info: {
@@ -36,6 +37,14 @@ export const en = {
     faction: 'Faction',
     factionTerritory: '{name} (territory)',
     summaryFromSol: '{dist} from Sol',
+    planets: 'Known planets',
+    summaryPlanets: { one: '1 planet', other: '{n} planets' },
+    planetsOf: 'Planets of {host}',
+    planetMass: '{mass}',
+    planetMassMin: '≥{mass}',
+    planetDiscovery: '{method}, {year}',
+    days: 'd',
+    years: 'yr',
     showDetails: 'Show details',
     hideDetails: 'Hide details',
     jumpTo: 'Jump to',
@@ -151,8 +160,12 @@ export const en = {
       labelFilter: 'Label stars',
       labelAll: 'All',
       labelHabitable: 'Habitable (F–K dwarfs)',
+      labelPlanets: 'With planets',
       features: 'Clusters',
       landmarks: 'Distant landmarks',
+      planetTags: 'Tag planet hosts',
+      sky: 'Background sky (>100 pc)',
+      skyLabels: 'Background star names',
     },
     range: {
       scale: 'Scale all',
