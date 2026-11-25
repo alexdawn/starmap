@@ -23,6 +23,8 @@ npm run data:build        # -> public/data (100 pc, ~297k stars, 8.5 MB)
 npm run data:build-athyg  # AT-HYG only instead (~52k stars, less complete beyond ~25 pc)
 npm run data:fetch        # HYGLike subset (for the background sky) -> data/raw/hyglike.csv.gz
 npm run data:sky          # -> public/data/sky.json (naked-eye stars beyond 100 pc, ~5k, 200 kB)
+npm run data:fetch-constellations  # Stellarium "modern" figures (CC BY-SA 4.0) -> data/raw/
+npm run data:constellations        # -> public/data/constellations.json (88 figures, true 3D positions, 24 kB)
 npm run data:fetch-planets  # NASA Exoplanet Archive hosts within 110 pc -> data/raw/exoplanets.csv
                             # (data:build then matches them to stars and adds them to stars.json)
 # small prototype set instead:
@@ -32,7 +34,7 @@ npm run data:fetch && npm run data:build-small   # HYGLike subset, 20 pc
 ## Controls
 
 Drag to orbit, scroll/pinch to zoom, click a star inside the radar to focus it.
-`S`/`Home` return to Sol, `H` hides the options, `/` focuses search. `#Sirius` in the URL deep-links a star.
+`S`/`Home` return to Sol, `E` views the sky from Earth, `P` cycles view presets, `?` lists every shortcut, `H` hides the options, `/` focuses search. `#Sirius` in the URL deep-links a star.
 
 Routing: you have a **current location** (starts at Sol, remembered per browser). Clicking a star focuses
 it and plots a route from your location to it. The info panel's **Jump to** (or double-click / `M`) moves you
@@ -48,13 +50,39 @@ across the whole visible sphere rather than just around the radar.
 
 The *background sky* layer (Options → Display) adds the ~4,950 naked-eye stars (V ≤ 6.5) that lie beyond 100 pc,
 about half the stars visible from Earth, including Rigel, Betelgeuse, Deneb and most of Orion. They sit at their true
-positions (capped at 2,500 pc), are sized by apparent magnitude from the camera, and are not selectable or routable;
-the brightest as seen from Sol are labelled in italics.
+positions (capped at 2,500 pc, where stars with no usable parallax such as μ Sgr also go), are sized by apparent magnitude from the camera, and are not selectable or routable;
+the brightest as seen from Sol are labelled in italics. *Bright star names* labels the brightest stars in Earth's
+sky (apparent magnitude ≤ 2.6) whether they are inside the map (Sirius, Altair, Fomalhaut…) or beyond it.
+
+*Constellations (3D)* draws the 88 IAU stick figures (Stellarium's modern sky culture) between the stars' true
+positions. Zoom right in on Sol and they look as they do in the sky; from anywhere else they fall apart.
+**View the sky from Earth** (Options → General, or `E`) does that for you: it applies the *Sky from Earth* preset
+(constellations, bright-star names, distant landmarks and the compass points, with the disk, other labels and Sol
+itself hidden) and glides the camera to 0.02 pc from Sol. *Hide the focused star* (General) and *Label stars → None*
+(Display) are the options that make it work, and can be used from any star.
+
+**Presets** (Options → General) switch the whole view at once: built-ins (Default, Clean, Wide survey, Sky from Earth,
+Planet hunting, Campaign) plus your own: type a name and *Save current view as preset* (kept in this browser).
+Presets cover every option except the routing rules. `P` / `Shift+P` cycles through them; changing any option by hand
+shows *Custom*. Your options, preset and hidden factions are remembered in the browser between visits;
+*Reset all options* (General) returns to the defaults.
+
+*Copy link to this view* (General) copies a URL with the options you've changed, the focused star and (if you're
+somewhere else) your location as `#route=`, so players open exactly what the GM sees. On itch.io the link points at
+the game's embedded frame rather than the itch page. The route panel's *Copy* button copies the route as text.
+
+The faction legend folds away from its heading. Click a faction's swatch to hide or show it on the map, along with its systems'
+lore labels and highlights (hidden factions keep their territory, so neighbours don't spread into it), or its name for an alphabetical index of its
+systems in a large modal (filterable, with distances from your location); click one to focus it. On phones the legend is a
+*Factions* chip under the Options button that opens into a scrolling list.
 
 Clusters inside the map (Hyades, Coma Berenices, Ursa Major moving group) are ringed and labelled; notable
 objects beyond 100 pc (Pleiades, nearest neutron star and black hole, Orion Nebula…) are shown as
 direction markers at the map edge. Toggle both under Options → Display, where *Label stars → Habitable* also limits name labels to F–K
 main-sequence stars (focus, lore and route labels always show).
+
+*Visible stars* (Options → Range) defaults to the full span of the map, so every star stays drawn whichever star you focus
+(the catalogue reaches ~141 pc, so that's ~340 pc). Fly-throughs cap it at 100 pc around the ship, which gives the white wall ahead.
 
 Any option can be preset in the query string, e.g. `?visibleRadius=50&radarRadius=15&disk=false`.
 `O` toggles all overlays. Options are paged (‹ › or the pips, arrow keys when focused); on phones the open
@@ -91,8 +119,12 @@ tags: capital, shipyard
 Any **Markdown**: lists, links, images…
 ```
 
-- `name:` renames the system on the map, in search and in routes; `tags:` highlights it (first tag's colour).
-- Lore systems are always labelled within the *Visible stars* radius and ignore the magnitude filter.
+- `name:` renames the system on the map, in search and in routes; `tags:` become coloured chips in the lore panel.
+- Labels take the system's faction colour; systems with no faction get a hollow ◇ and an *Unaligned* legend row
+  (toggle and index like any faction).
+- Lore systems ignore the magnitude filter. Labels go to those within *Label lore within* (30 pc) of the focus,
+  ranked by distance ÷ influence (capitals count double) up to *Max lore labels* (30), and declutter like star labels;
+  the focused system is always labelled. Both are under Options → Lore.
 
 Bundled setting packs (Alien RPG, BattleTech) are generated by `tools/lore/`; see `tools/lore/README.md` for
 how they were matched to real stars, how to rebuild them, and their licences.

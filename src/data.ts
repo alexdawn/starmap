@@ -40,7 +40,8 @@ export interface PlanetHost {
 
 export interface StarData {
   count: number;
-  maxDist: number;
+  maxDist: number; // catalogue cut-off, pc
+  extent: number; // farthest star from Sol, pc (a little beyond maxDist)
   nNamed: number; // stars [0, nNamed) have stored names; the rest are named by their Gaia DR3 id
   positions: Float32Array; // xyz per star, parsecs, three.js axes (galactic plane = XZ)
   absmag: Float32Array;
@@ -71,6 +72,34 @@ interface StarsMeta {
   planets?: [number, string, [string, number | null, boolean, number | null, number | null, number | null, number | null, string, number | null][]][];
 }
 
+/** Download progress across all files: bytes so far and the expected total (null while unknown). */
+export type Progress = (loaded: number, total: number | null) => void;
+
+/**
+ * Fetch as an ArrayBuffer, reporting bytes as they arrive. Content-Length is only trusted when the
+ * response isn't compressed (otherwise it counts compressed bytes and the stream yields more).
+ */
+async function fetchBytes(url: string, report: (loaded: number, total: number | null) => void): Promise<ArrayBuffer> {
+  const res = await fetchOk(url);
+  const len = Number(res.headers.get('content-length'));
+  const total = len > 0 && !res.headers.get('content-encoding') ? len : null;
+  if (!res.body) return res.arrayBuffer();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    report(loaded, total);
+  }
+  const out = new Uint8Array(loaded);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out.buffer;
+}
+
 async function fetchOk(url: string): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to load ${url}: ${res.status}`);
@@ -80,10 +109,17 @@ async function fetchOk(url: string): Promise<Response> {
 const align8 = (x: number) => (x + 7) & ~7;
 
 /** Loads the v2 dataset written by tools/build_stars.py (see its docstring for the layout). */
-export async function loadStars(): Promise<StarData> {
+export async function loadStars(onProgress?: Progress): Promise<StarData> {
+  // Both files count towards the progress; the total is known once both have reported a size.
+  const parts = [{ loaded: 0, total: null as number | null }, { loaded: 0, total: null as number | null }];
+  const track = (k: number) => (loaded: number, total: number | null) => {
+    parts[k] = { loaded, total };
+    const known = parts.every((p) => p.total !== null);
+    onProgress?.(parts[0].loaded + parts[1].loaded, known ? parts[0].total! + parts[1].total! : null);
+  };
   const [bin, meta] = await Promise.all([
-    fetchOk('./data/stars.bin').then((r) => r.arrayBuffer()),
-    fetchOk('./data/stars.json').then((r) => r.json() as Promise<StarsMeta>),
+    fetchBytes('./data/stars.bin', track(0)),
+    fetchBytes('./data/stars.json', track(1)).then((b) => JSON.parse(new TextDecoder().decode(b)) as StarsMeta),
   ]);
   const head = new DataView(bin, 0, 16);
   const magic = String.fromCharCode(...new Uint8Array(bin, 0, 4));
@@ -157,7 +193,11 @@ export async function loadStars(): Promise<StarData> {
   let gaiaCache: string[] | null = null;
   const gaiaNames = () => (gaiaCache ??= Array.from(gaia, (g) => `Gaia DR3 ${g}`));
 
-  return { count: n, maxDist: meta.maxDist, nNamed, positions, absmag, colors, kind, system, systems, planets, systemPlanets, name, spect, findStar, gaiaNames };
+  // Farthest star from Sol (the catalogue cut is by one distance estimate, positions may use another).
+  let extent2 = 0;
+  for (let i = 0; i < n * 3; i += 3) extent2 = Math.max(extent2, positions[i] ** 2 + positions[i + 1] ** 2 + positions[i + 2] ** 2);
+
+  return { count: n, maxDist: meta.maxDist, extent: Math.sqrt(extent2), nNamed, positions, absmag, colors, kind, system, systems, planets, systemPlanets, name, spect, findStar, gaiaNames };
 }
 
 export function starPosition(data: StarData, i: number, out: THREE.Vector3): THREE.Vector3 {

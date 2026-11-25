@@ -14,17 +14,25 @@ import { PlanetRings } from './planets';
 import { Radar } from './radar';
 import { Markers } from './markers';
 import { LabelLayer, type LabelSpec } from './labels';
-import { defaultSettings, formatDistance, nearAlpha, PC_TO_LY, type Settings } from './settings';
+import { defaultSettings, formatDistance, fullDrawRadius, loadSavedSettings, saveSettings, nearAlpha, PC_TO_LY, type Settings } from './settings';
 import {
   entryColor, fetchBundledLore, fetchLoreManifest, loadLoreSource, loadSavedLoreText, loreTemplate, parseLore, saveLoreSource, saveLoreText,
-  type BundledLore, type LorePack, type LoreSource,
+  entryWeight, UNALIGNED_COLOR, type BundledLore, type LoreEntry, type LorePack, type LoreSource,
 } from './lore';
 import { Flight, Streaks, apparentPosition, relativityGlsl, relativityUniforms } from './flight';
 import { buildTerritory, ownerColors, TerritoryShells, updateDiskSites, type Territory } from './territory';
 import { applyStaticStrings, t } from './i18n';
 import { OptionsPager } from './optionsPager';
+import { Constellations } from './constellations';
+import { BUILTIN_PRESETS, isViewSetting, loadUserPresets, resolvePreset, saveUserPresets, viewOf, type ViewSettings } from './presets';
 
 const GLIDE_MS = 900;
+/** Camera distance from the focus for "View from Earth" (the nearest star is ~1.3 pc away). */
+const EARTH_VIEW_DIST = 0.02;
+/** hiddenFactions key for lore systems with no faction (can't clash with a faction name). */
+const UNALIGNED_KEY = '\u0000unaligned';
+/** Apparent magnitude (from Sol) bright enough for a "bright star" label: the ~90 brightest stars. */
+const SKY_LABEL_MAG = 2.6;
 const FOV = 50;
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
@@ -37,17 +45,52 @@ const toastEl = document.getElementById('toast') as HTMLDivElement;
 const legendEl = document.getElementById('legend') as HTMLDivElement;
 const ROUTE_COLOR = 0xffb347;
 const LOCATION_KEY = 'starmap.location.v1';
+const HIDDEN_FACTIONS_KEY = 'starmap.hiddenFactions.v1';
+const PRESET_KEY = 'starmap.preset.v1';
+const keysModal = document.getElementById('keys-modal') as HTMLDialogElement;
 const loadingEl = document.getElementById('loading') as HTMLDivElement;
 const loreModal = document.getElementById('lore-modal') as HTMLDialogElement;
+const factionModal = document.getElementById('faction-modal') as HTMLDialogElement;
 /** Phones (portrait or landscape): compact panels, lore in a modal, full-screen options. */
 const COMPACT_QUERY = '(max-width: 700px), (max-height: 500px)';
 const isCompact = () => window.matchMedia(COMPACT_QUERY).matches;
+
+/** Copy to the clipboard; falls back to a hidden textarea where the Clipboard API is blocked (e.g. some iframes). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* unsupported */ }
+    area.remove();
+    return ok;
+  }
+}
 
 async function start(): Promise<void> {
   applyStaticStrings();
   let data: StarData;
   try {
-    data = await loadStars();
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const label = document.createElement('span');
+    label.textContent = t('app.loading');
+    loadingEl.replaceChildren(label, bar);
+    data = await loadStars((loaded, total) => {
+      if (total) {
+        const pct = Math.min(100, Math.round((loaded / total) * 100));
+        label.textContent = t('app.loadingPercent', { pct });
+        bar.style.setProperty('--p', `${pct}%`);
+      } else {
+        label.textContent = t('app.loadingBytes', { mb: (loaded / 1e6).toFixed(1) });
+      }
+    });
   } catch (err) {
     loadingEl.textContent = t('app.loadError', { error: (err as Error).message });
     throw err;
@@ -63,17 +106,20 @@ class StarMap {
   private readonly controls: OrbitControls;
   private readonly stars: StarField;
   private sky: SkyField | null = null; // naked-eye stars beyond the map, loaded after start-up
-  private skySpecs: LabelSpec[] = [];
+  private skySpecs: (LabelSpec & { mag: number })[] = []; // brightest background stars, by magnitude from Sol
+  private brightSpecs: (LabelSpec & { star: number; mag: number })[] = []; // in-map stars bright from Earth
+  private constellations: Constellations | null = null;
   private readonly planetRings: PlanetRings;
   private readonly radar = new Radar();
   private readonly markers = new Markers();
   private readonly labels = new LabelLayer(labelsEl);
   private readonly settings: Settings;
+  private readonly fullDraw: number; // draw distance that shows every star from any focus
   private readonly gui: GUI;
 
   private focus = 0; // star index; Sol is always index 0
   private readonly center = new THREE.Vector3(); // animated focus position
-  private glide: { from: THREE.Vector3; to: THREE.Vector3; t0: number } | null = null;
+  private glide: { from: THREE.Vector3; to: THREE.Vector3; t0: number; zoom?: [number, number] } | null = null;
   private hover = -1;
 
   private radarDirty = true;
@@ -113,6 +159,15 @@ class StarMap {
   private territory: Territory | null = null;
   private owners: Float32Array | null = null;
   private readonly shells = new TerritoryShells();
+  private readonly hiddenFactions = new Set<string>(); // by name, so they survive rebuilds
+  private hiddenLoreSys = new Set<number>(); // systems claimed by hidden factions: no lore label or glow
+  private legendCollapsed = isCompact(); // phones start with just the heading chip
+
+  // Presets
+  private readonly presetChoice = { value: 'builtin:default' };
+  private readonly presetName = { value: '' };
+  private presetCtrl: Controller | null = null;
+  private resetRangeBase: () => void = () => {};
 
   // Fly-through
   private readonly streaks: Streaks;
@@ -125,6 +180,7 @@ class StarMap {
   private flightWaypointSpecs: (LabelSpec & { pos: THREE.Vector3 })[] = [];
   private readonly flightLabelsAt = new THREE.Vector3(Infinity, 0, 0);
   private toastTimer = 0;
+  private saveTimer = 0;
   private infoExpanded = false;
   private routeListOpen = !isCompact();
   private forcedRouteTo = -1; // system the user asked to route to while auto-plotting is off
@@ -138,17 +194,26 @@ class StarMap {
   private height = 1;
 
   constructor(private readonly data: StarData) {
-    this.settings = defaultSettings(data.maxDist);
+    this.fullDraw = fullDrawRadius(data.extent);
+    this.settings = defaultSettings(this.fullDraw);
+    // The last session's view, then the query string on top.
+    if (loadSavedSettings(this.settings)) {
+      try { this.presetChoice.value = localStorage.getItem(PRESET_KEY) || 'custom'; } catch { /* no storage */ }
+    }
+    try {
+      for (const name of JSON.parse(localStorage.getItem(HIDDEN_FACTIONS_KEY) ?? '[]') as string[]) this.hiddenFactions.add(name);
+    } catch { /* no storage or bad data */ }
     // Any setting can be preset from the query string, e.g. ?visibleRadius=100&radarRadius=20&disk=false
     const settings = this.settings as unknown as Record<string, unknown>;
     for (const [k, v] of new URLSearchParams(location.search)) {
       if (!(k in settings)) continue;
       const cur = settings[k];
       settings[k] = typeof cur === 'number' ? Number(v) || cur : typeof cur === 'boolean' ? v !== 'false' && v !== '0' : v;
+      this.presetChoice.value = 'custom';
     }
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setClearColor(0x02040a);
-    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.01, 5000);
+    this.camera = new THREE.PerspectiveCamera(FOV, 1, 0.002, 5000);
 
     this.stars = new StarField(data);
     this.planetRings = new PlanetRings(data, this.stars);
@@ -160,6 +225,7 @@ class StarMap {
       if (i >= 0) this.location = data.system[i];
     } catch { /* no storage */ }
     this.buildFeatureSpecs();
+    this.buildBrightSpecs();
     this.streaks = new Streaks(data);
     this.flightLine = new THREE.Line(
       new THREE.BufferGeometry(),
@@ -190,6 +256,11 @@ class StarMap {
       this.scene.add(this.sky.points);
       this.buildSkySpecs();
     });
+    void Constellations.load().then((c) => {
+      if (!c) return;
+      this.constellations = c;
+      this.scene.add(c.lines);
+    });
 
     starPosition(data, 0, this.solPos);
     const solGeo = new THREE.BufferGeometry();
@@ -211,7 +282,7 @@ class StarMap {
     this.controls.dampingFactor = 0.08;
     this.controls.rotateSpeed = 0.6;
     this.controls.zoomSpeed = 1.1;
-    this.controls.minDistance = 0.2;
+    this.controls.minDistance = EARTH_VIEW_DIST; // close enough to look out from the focus
     this.controls.maxDistance = Math.max(50, data.maxDist * 3);
 
     // Start snapped to Sol, looking slightly down onto the galactic plane towards the core.
@@ -288,6 +359,12 @@ class StarMap {
     this.camera.position.add(this.tmp2.subVectors(this.tmp, this.center));
     this.center.copy(this.tmp);
     this.controls.target.copy(this.center);
+    if (this.glide.zoom) {
+      const [a, b] = this.glide.zoom;
+      // Ease the camera distance geometrically, so a big zoom doesn't rush the last stretch.
+      this.tmp2.subVectors(this.camera.position, this.center).setLength(a * Math.pow(b / a, e));
+      this.camera.position.copy(this.center).add(this.tmp2);
+    }
     this.markersDirty = true;
     if (t >= 1) this.glide = null;
   }
@@ -313,7 +390,7 @@ class StarMap {
     this.radar.group.visible = s.overlays && s.disk;
     const tu = this.radar.territory;
     tu.uTerritory.value = s.territoryDisk && this.territory ? 1 : 0;
-    if (tu.uTerritory.value) updateDiskSites(tu, this.territory, this.center, s.radarRadius);
+    if (tu.uTerritory.value) updateDiskSites(tu, this.territory, this.center, s.radarRadius, this.hiddenFactionIds());
     this.shells.group.visible = s.territoryShells && !!this.territory;
     this.shells.setOpacity(s.shellOpacity);
 
@@ -347,11 +424,13 @@ class StarMap {
     u.uCamDist.value = camDist;
     u.uNearFade.value = s.nearFade;
     u.uShowSol.value = s.showSol ? 1 : 0;
+    u.uHideFocus.value = s.hideFocus ? 1 : 0;
     u.uTerritoryTint.value = s.territoryTint && this.territory ? 1 : 0;
     this.markers.setView(camDist, s.nearFade);
     this.planetRings.points.visible = s.planetTags;
     this.planetRings.showFar = s.labelFilter === 'planets';
     this.updateSky();
+    if (this.constellations) this.constellations.lines.visible = s.constellations;
 
     const showSolLine = s.showSol && this.data.system[this.focus] !== this.data.system[0];
     this.solLine.visible = showSolLine;
@@ -383,7 +462,7 @@ class StarMap {
       const star = si === focusSys ? this.focus : sys.primary;
       starPosition(d, star, p);
       const dist = p.distanceTo(focusPos);
-      if (si !== focusSys && (dist * dist > r2 || d.absmag[star] > s.magLimit || !this.passesLabelFilter(si))) return;
+      if (si === focusSys ? s.hideFocus : dist * dist > r2 || d.absmag[star] > s.magLimit || !this.passesLabelFilter(si)) return;
       const isFocus = si === focusSys;
       const multi = sys.members.length > 1 ? ` (${sys.members.length})` : '';
       // Apparent magnitude as seen from the focus decides who wins when labels collide.
@@ -435,6 +514,7 @@ class StarMap {
     switch (this.settings.labelFilter) {
       case 'habitable': return this.data.systems[sys].members.some((i) => isHabitableDwarf(this.data, i));
       case 'planets': return this.data.systemPlanets[sys] > 0;
+      case 'none': return false;
       default: return true;
     }
   }
@@ -459,14 +539,25 @@ class StarMap {
   private buildSkySpecs(): void {
     const sky = this.sky;
     if (!sky) return;
-    const items: { spec: LabelSpec; mag: number }[] = [];
+    const out: typeof this.skySpecs = [];
     for (const [i, name] of sky.data.names) {
       const mag = sky.apparentMag(i, this.solPos);
-      if (mag > 2.6) continue;
-      items.push({ mag, spec: { key: `sky-${i}`, world: sky.position(i), text: name, cls: 'star sky' } });
+      if (mag <= SKY_LABEL_MAG) out.push({ key: `sky-${i}`, mag, world: sky.position(i), text: name, cls: 'star sky' });
     }
-    items.sort((a, b) => a.mag - b.mag);
-    this.skySpecs = items.map((x) => x.spec);
+    this.skySpecs = out.sort((a, b) => a.mag - b.mag);
+  }
+
+  /** Labels for map stars that are among the brightest in Earth's sky (same cut-off as the background). */
+  private buildBrightSpecs(): void {
+    const d = this.data;
+    const p = new THREE.Vector3();
+    const out: typeof this.brightSpecs = [];
+    for (let i = 1; i < d.nNamed; i++) {
+      const dist = Math.max(0.01, starPosition(d, i, p).distanceTo(this.solPos));
+      const mag = d.absmag[i] + 5 * Math.log10(dist / 10);
+      if (mag <= SKY_LABEL_MAG) out.push({ key: `bright-${i}`, star: i, mag, world: p.clone(), text: d.name(i), cls: 'star sky' });
+    }
+    this.brightSpecs = out.sort((a, b) => a.mag - b.mag);
   }
 
   /** Display name for a system: the lore rename if any, else the catalogue name. */
@@ -474,29 +565,52 @@ class StarMap {
     return this.lore?.entries.get(sys)?.name || this.data.systems[sys].name;
   }
 
+  /**
+   * Lore labels: the systems within loreLabelRadius of the focus, ranked by distance ÷ weight
+   * (influence, doubled for capitals) and capped at maxLoreLabels. The focused system always gets one.
+   * loreStars keeps every visible lore system (highlighting, picking, fly-through labels).
+   */
   private buildLoreSpecs(): void {
     this.loreSpecs = [];
     this.loreStars.clear();
     const pack = this.lore;
     if (!pack) return;
+    const s = this.settings;
     const d = this.data;
+    const focusSys = d.system[this.focus];
     const focusPos = starPosition(d, this.focus, new THREE.Vector3());
+    const p = new THREE.Vector3();
+    const ranked: { e: LoreEntry; star: number; dist: number; score: number }[] = [];
     for (const e of pack.entries.values()) {
+      if (this.hiddenLoreSys.has(e.system)) continue; // hidden in the legend
       const star = d.systems[e.system].primary;
-      const pos = starPosition(d, star, new THREE.Vector3());
       this.loreStars.add(star);
+      const dist = starPosition(d, star, p).distanceTo(focusPos);
+      if (e.system !== focusSys && dist > s.loreLabelRadius) continue;
+      ranked.push({ e, star, dist, score: e.system === focusSys ? -1 : dist / entryWeight(e) });
+    }
+    ranked.sort((a, b) => a.score - b.score);
+    const withFocus = ranked[0]?.score === -1 ? 1 : 0; // the focus doesn't use up the cap
+    for (const { e, star, dist } of ranked.slice(0, s.maxLoreLabels + withFocus)) {
+      const isFocus = e.system === focusSys;
       this.loreSpecs.push({
         key: `lore-${e.system}`,
         star,
-        world: pos,
+        world: starPosition(d, star, new THREE.Vector3()),
         text: this.sysName(e.system),
-        sub: d.system[this.focus] === e.system || !this.settings.labelDistances ? undefined : formatDistance(pos.distanceTo(focusPos), this.settings.units),
-        cls: 'star lore',
+        sub: isFocus || !s.labelDistances ? undefined : formatDistance(dist, s.units),
+        cls: this.loreCls(e),
         color: entryColor(pack, e),
-        fixed: true,
+        fixed: isFocus, // the rest declutter, nearest / most influential first
+        uncounted: true, // their own cap, separate from Max labels
         centred: false,
       });
     }
+  }
+
+  /** Label class for a lore system: hollow marker when it has no faction. */
+  private loreCls(e: LoreEntry): string {
+    return e.faction ? 'star lore' : 'star lore unaligned';
   }
 
   private updateLabels(camDist: number): void {
@@ -516,14 +630,18 @@ class StarMap {
     if (s.loreHighlights) {
       for (const spec of this.loreSpecs) {
         const sys = d.system[spec.star];
-        if (onRoute.has(sys) || spec.world.distanceTo(this.center) > s.visibleRadius) continue;
+        if (onRoute.has(sys) || spec.world.distanceTo(this.center) > s.visibleRadius || (s.hideFocus && spec.star === this.focus)) continue;
         spec.alpha = spec.star === this.focus ? 1 : Math.max(0.35, nearAlpha(this.depthOf(spec.world), camDist, s.nearFade));
         loreSys.add(sys);
         loreSpecs.push(spec);
       }
     }
     const featureSpecs = this.featureSpecs.filter((f) => (f.far ? s.landmarks : s.features));
-    const specs: LabelSpec[] = [...(s.overlays && s.disk ? this.radarSpecs : []), ...this.routeSpecs, ...loreSpecs, ...featureSpecs];
+    // Compass points stay without the disk (orientation for the sky view); ring labels go with it.
+    const radarSpecs = s.overlays ? this.radarSpecs.filter((r) => s.disk || r.cls === 'compass') : [];
+    const focusKey = `route-${d.system[this.focus]}`;
+    const routeSpecs = s.hideFocus ? this.routeSpecs.filter((r) => r.key !== focusKey) : this.routeSpecs;
+    const specs: LabelSpec[] = [...radarSpecs, ...routeSpecs, ...loreSpecs, ...featureSpecs];
     this.featureRings.group.visible = s.features;
     this.featureRings.face(this.camera);
     const starSpecs = this.starSpecs.filter((x) => {
@@ -537,10 +655,19 @@ class StarMap {
       this.solPointer.dataset.dist = solDist;
       specs.push(this.solSpec);
     }
-    const skySpecs = s.sky && s.overlays && s.skyLabels ? this.skySpecs : [];
-    this.labels.update([...specs, ...starSpecs, ...skySpecs], this.camera, this.width, this.height, s.maxLabels);
+    const skySpecs: (LabelSpec & { mag: number })[] = [];
+    if (s.overlays && s.skyLabels) {
+      // Stars already labelled some other way keep that label.
+      const shown = new Set([...onRoute, ...loreSys, ...starSpecs.map((x) => d.system[x.star])]);
+      if (showSol) shown.add(solSys);
+      for (const b of this.brightSpecs) if (!shown.has(d.system[b.star])) skySpecs.push(b);
+      if (s.sky) skySpecs.push(...this.skySpecs);
+      skySpecs.sort((a, b) => a.mag - b.mag);
+    }
+    const conSpecs = s.constellations && s.constellationNames && this.constellations ? this.constellations.specs : [];
+    this.labels.update([...specs, ...starSpecs, ...skySpecs, ...conSpecs], this.camera, this.width, this.height, s.maxLabels);
     this.updateSolPointer(showSol);
-    this.placeRing(this.focusRing, this.focus);
+    this.placeRing(this.focusRing, this.settings.hideFocus ? -1 : this.focus);
     this.placeRing(this.hoverRing, this.hover);
   }
 
@@ -657,7 +784,11 @@ class StarMap {
         this.settings.overlays = !this.settings.overlays;
         this.markersDirty = true;
         this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
+        this.saveView();
       }
+      if (e.key === 'p' || e.key === 'P') this.cyclePreset(e.shiftKey ? -1 : 1);
+      if (e.key === 'e' || e.key === 'E') this.viewFromEarth();
+      if (e.key === '?') keysModal.open ? keysModal.close() : keysModal.showModal();
       if (e.key === 'Home' || e.key === 's' || e.key === 'S') this.focusOn(0);
       if (e.key === 'm' || e.key === 'M') this.setLocation(this.data.system[this.focus]);
       if (e.key === '/') {
@@ -751,9 +882,20 @@ class StarMap {
     };
 
     const general = page('options.pages.general');
+    this.presetCtrl = general.add(this.presetChoice, 'value', {}).name(t('options.general.preset'))
+      .onChange((v: string) => this.applyPreset(v));
+    general.add(this.presetName, 'value').name(t('options.general.presetName'));
+    general.add({ save: () => this.savePreset() }, 'save').name(t('options.general.savePreset'));
+    general.add({ del: () => this.deletePreset() }, 'del').name(t('options.general.deletePreset'));
+    this.refreshPresetDropdown();
     general.add(s, 'overlays').name(t('options.general.overlays')).onChange(markers);
     general.add(s, 'showSol').name(t('options.general.showSol'));
+    general.add(s, 'hideFocus').name(t('options.general.hideFocus')).onChange(() => { labels(); this.applyRoute(); });
     general.add({ sol: () => this.focusOn(0) }, 'sol').name(t('options.general.returnToSol'));
+    general.add({ earth: () => this.viewFromEarth() }, 'earth').name(t('options.general.viewFromEarth'));
+    general.add({ link: () => void this.copyViewLink() }, 'link').name(t('options.general.copyLink'));
+    general.add({ keys: () => keysModal.showModal() }, 'keys').name(t('options.general.shortcuts'));
+    general.add({ reset: () => this.resetAll() }, 'reset').name(t('options.general.reset'));
     // Phones have no room for the credits line on the map, so it lives here (CSS shows it only then).
     const credits = document.createElement('div');
     credits.className = 'options-credits';
@@ -772,6 +914,7 @@ class StarMap {
       [t('options.display.labelAll')]: 'all',
       [t('options.display.labelHabitable')]: 'habitable',
       [t('options.display.labelPlanets')]: 'planets',
+      [t('options.display.labelNone')]: 'none',
     }).name(t('options.display.labelFilter'))
       .onChange(() => { labels(); this.flightLabelsAt.set(Infinity, 0, 0); });
     display.add(s, 'features').name(t('options.display.features'));
@@ -779,15 +922,22 @@ class StarMap {
     display.add(s, 'planetTags').name(t('options.display.planetTags'));
     display.add(s, 'sky').name(t('options.display.sky'));
     display.add(s, 'skyLabels').name(t('options.display.skyLabels'));
+    display.add(s, 'constellations').name(t('options.display.constellations'));
+    display.add(s, 'constellationNames').name(t('options.display.constellationNames'));
 
     const range = page('options.pages.range');
     // "Scale all" multiplies each range's base value, so ratios survive and moving it back undoes it
     // even after clamping. Editing an individual slider updates its base.
     type RangeKey = 'visibleRadius' | 'radarRadius' | 'labelRadius';
-    const limits: Record<RangeKey, [number, number]> = { visibleRadius: [1, maxR], radarRadius: [1, Math.min(50, maxR)], labelRadius: [1, Math.min(50, maxR)] };
+    const limits: Record<RangeKey, [number, number]> = { visibleRadius: [1, this.fullDraw], radarRadius: [1, Math.min(50, maxR)], labelRadius: [1, Math.min(50, maxR)] };
     const base: Record<RangeKey, number> = { visibleRadius: s.visibleRadius, radarRadius: s.radarRadius, labelRadius: s.labelRadius };
     const master = { scale: 1 };
     const ctrls = {} as Record<RangeKey, Controller>;
+    // After a preset: its ranges become the new base, at a scale of 1.
+    this.resetRangeBase = () => {
+      master.scale = 1;
+      for (const k of Object.keys(base) as RangeKey[]) base[k] = s[k];
+    };
     range.add(master, 'scale', 0.2, 5, 0.01).name(t('options.range.scale')).onChange(() => {
       const oldRadar = s.radarRadius;
       for (const k of Object.keys(base) as RangeKey[]) {
@@ -843,6 +993,8 @@ class StarMap {
     this.loreCtrl = lore.add(this.loreChoice, 'value', { [t('options.lore.none')]: 'none' }).name(t('options.lore.source'))
       .onChange((v: string) => void this.selectLore(this.sourceFromKey(v), true));
     lore.add(s, 'loreHighlights').name(t('options.lore.highlights'));
+    lore.add(s, 'loreLabelRadius', 1, this.fullDraw, 1).name(t('options.lore.labelRadius')).onChange(labels);
+    lore.add(s, 'maxLoreLabels', 0, 200, 1).name(t('options.lore.maxLabels')).onChange(labels);
     lore.add({ help: () => (document.getElementById('lore-help') as HTMLDialogElement).showModal() }, 'help').name(t('options.lore.help'));
     lore.add({ load: () => this.pickLoreFile() }, 'load').name(t('options.lore.load'));
     lore.add({ tpl: () => this.downloadTemplate() }, 'tpl').name(t('options.lore.template'));
@@ -858,6 +1010,14 @@ class StarMap {
     terr.add(s, 'territoryShells').name(t('options.territory.shells')).onChange(legend);
     terr.add(s, 'shellOpacity', 0.05, 1, 0.05).name(t('options.territory.opacity'));
 
+    // Editing any view setting by hand leaves the preset ("Custom" until saved).
+    gui.onChange(({ object, property }) => {
+      this.saveView();
+      const isView = (object === s && isViewSetting(property)) || object === master;
+      if (!isView || this.presetChoice.value === 'custom') return;
+      this.presetChoice.value = 'custom';
+      this.refreshPresetDropdown();
+    });
     new OptionsPager(gui, pages);
     // On phones the open panel takes over the screen, leaving the map as a live preview.
     gui.onOpenClose((changed) => {
@@ -865,6 +1025,161 @@ class StarMap {
     });
     gui.close(); // start minimised
     return gui;
+  }
+
+  // ---------------------------------------------------------------- presets
+
+  /** Dropdown keys: 'builtin:<id>' and 'user:<name>', in display order. */
+  private presetKeys(): { key: string; label: string; values: ViewSettings }[] {
+    const user = loadUserPresets();
+    return [
+      ...BUILTIN_PRESETS.map((p) => ({ key: `builtin:${p.id}`, label: t(`presets.builtin.${p.id}`), values: p.values })),
+      ...Object.keys(user).sort((a, b) => a.localeCompare(b)).map((name) => ({ key: `user:${name}`, label: t('presets.user', { name }), values: user[name] })),
+    ];
+  }
+
+  private refreshPresetDropdown(): void {
+    const opts: Record<string, string> = {};
+    const keys = this.presetKeys();
+    for (const p of keys) opts[p.label] = p.key;
+    // Once the view is edited by hand it no longer matches a preset.
+    if (!keys.some((p) => p.key === this.presetChoice.value)) opts[t('presets.custom')] = this.presetChoice.value;
+    this.presetCtrl?.options(opts).updateDisplay();
+  }
+
+  private applyPreset(key: string): void {
+    const p = this.presetKeys().find((x) => x.key === key);
+    if (!p) return;
+    const s = this.settings;
+    const oldRadar = s.radarRadius;
+    const oldReach = s.territoryReach;
+    Object.assign(s, resolvePreset(p.values, this.fullDraw));
+    this.presetChoice.value = key;
+    this.presetName.value = key.startsWith('user:') ? key.slice(5) : '';
+    this.resetRangeBase();
+    // Keep the radar framed, as "Scale all" does.
+    this.camera.position.sub(this.controls.target).multiplyScalar(s.radarRadius / oldRadar).add(this.controls.target);
+    this.radarDirty = this.markersDirty = this.candidatesDirty = true;
+    this.flightLabelsAt.set(Infinity, 0, 0);
+    this.buildFeatureSpecs();
+    if (s.territoryReach !== oldReach) this.rebuildTerritory();
+    else this.renderLegend();
+    this.applyRoute();
+    this.updateInfo();
+    this.gui.controllersRecursive().forEach((c) => c.updateDisplay());
+    this.refreshPresetDropdown();
+    this.saveView();
+    this.toast(t('presets.applied', { name: p.label }));
+  }
+
+  private cyclePreset(step: number): void {
+    const keys = this.presetKeys();
+    const k = keys.findIndex((p) => p.key === this.presetChoice.value);
+    const next = keys[(((k < 0 ? (step > 0 ? -1 : 0) : k) + step) % keys.length + keys.length) % keys.length];
+    this.applyPreset(next.key);
+  }
+
+  private savePreset(): void {
+    const name = this.presetName.value.trim();
+    if (!name) { this.toast(t('presets.needName')); return; }
+    const user = loadUserPresets();
+    user[name] = viewOf(this.settings);
+    saveUserPresets(user);
+    this.presetChoice.value = `user:${name}`;
+    this.refreshPresetDropdown();
+    this.toast(t('presets.saved', { name }));
+  }
+
+  private deletePreset(): void {
+    const key = this.presetChoice.value;
+    if (!key.startsWith('user:')) { this.toast(t('presets.cantDelete')); return; }
+    const name = key.slice(5);
+    const user = loadUserPresets();
+    delete user[name];
+    saveUserPresets(user);
+    this.presetChoice.value = 'custom';
+    this.presetName.value = '';
+    this.refreshPresetDropdown();
+    this.toast(t('presets.deleted', { name }));
+  }
+
+  // ---------------------------------------------------------------- saving, sharing, sky view
+
+  /** Remember the options, preset choice and hidden factions for the next visit (debounced). */
+  private saveView(): void {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      saveSettings(this.settings);
+      try {
+        localStorage.setItem(PRESET_KEY, this.presetChoice.value);
+        localStorage.setItem(HIDDEN_FACTIONS_KEY, JSON.stringify([...this.hiddenFactions]));
+      } catch { /* no storage */ }
+    }, 300);
+  }
+
+  /** Back to a fresh start: default options (routing included) and every faction shown. */
+  private resetAll(): void {
+    const s = this.settings;
+    const d = defaultSettings(this.fullDraw);
+    s.autoRoute = d.autoRoute; s.maxJump = d.maxJump; s.clearance = d.clearance; s.clearanceScale = d.clearanceScale; s.prefer = d.prefer;
+    this.hiddenFactions.clear();
+    this.applyFactionVisibility();
+    this.applyPreset('builtin:default');
+    this.computeRoute();
+    this.toast(t('toast.reset'));
+  }
+
+  /** The night sky from Earth: the sky preset, then glide to Sol and zoom right in to look out from it. */
+  private viewFromEarth(): void {
+    if (this.flight) return;
+    this.applyPreset('builtin:earthSky');
+    this.focusOn(0);
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    if (this.glide) this.glide.zoom = [dist, EARTH_VIEW_DIST];
+  }
+
+  /**
+   * A link that reopens this view: options that differ from the defaults as query parameters, and the
+   * focus (or, away from your location, `#route=Location>Focus`) in the hash.
+   */
+  private viewLink(): string {
+    const d = this.data;
+    const defaults = defaultSettings(this.fullDraw) as unknown as Record<string, unknown>;
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(this.settings)) if (v !== defaults[k]) params.set(k, String(v));
+    const name = (sys: number) => d.name(d.systems[sys].primary);
+    const focusSys = d.system[this.focus];
+    const hash = this.location === focusSys ? d.name(this.focus) : `route=${name(this.location)}>${d.name(this.focus)}`;
+    const query = params.toString();
+    return `${location.origin}${location.pathname}${query ? `?${query}` : ''}#${encodeURIComponent(hash)}`;
+  }
+
+  private async copyViewLink(): Promise<void> {
+    const link = this.viewLink();
+    this.toast(t(await copyText(link) ? 'toast.linkCopied' : 'toast.copyFailed'));
+  }
+
+  /** Plain-text route for pasting into notes or chat. */
+  private routeText(): string | null {
+    const o = this.routeOutcome;
+    if (!o?.ok) return null;
+    const { units } = this.settings;
+    const r = o.route;
+    const lines = [t('route.copyHeader', {
+      from: this.sysName(r.systems[0]),
+      to: this.sysName(r.systems[r.systems.length - 1]),
+      jumps: t('route.jumps', { n: r.legs.length }),
+      total: formatDistance(r.total, units),
+    })];
+    r.systems.forEach((sys, k) => {
+      lines.push(k === 0 ? `${k + 1}. ${this.sysName(sys)}` : t('route.copyLine', { n: k + 1, name: this.sysName(sys), dist: formatDistance(r.legs[k - 1], units) }));
+    });
+    return lines.join('\n');
+  }
+
+  private async copyRoute(): Promise<void> {
+    const text = this.routeText();
+    if (text) this.toast(t(await copyText(text) ? 'toast.routeCopied' : 'toast.copyFailed'));
   }
 
   /** Known exoplanets of a system, grouped by host star, inner to outer. */
@@ -1078,10 +1393,7 @@ class StarMap {
   private applyLore(text: string | null, source: string, announce: boolean): void {
     const d = this.data;
     this.lore = text ? parseLore(text, d, source) : null;
-    const stars: number[] = [];
-    if (this.lore) for (const sys of this.lore.entries.keys()) stars.push(...d.systems[sys].members);
-    this.stars.setHighlighted(stars);
-    this.rebuildTerritory();
+    this.rebuildTerritory(); // also sets the lore highlights
     this.candidatesDirty = true;
     this.computeRoute();
     this.updateInfo();
@@ -1142,37 +1454,188 @@ class StarMap {
 
   /** Recompute faction ownership, star tints, shells and the legend from the lore pack. */
   private rebuildTerritory(): void {
-    const s = this.settings;
-    this.territory = buildTerritory(this.data, this.lore, s.territoryReach);
-    this.owners = this.territory ? ownerColors(this.data, this.territory) : null;
+    this.territory = buildTerritory(this.data, this.lore, this.settings.territoryReach);
+    this.applyFactionVisibility();
+  }
+
+  /** Indices of the factions hidden from the legend. */
+  private hiddenFactionIds(): Set<number> {
+    const ids = new Set<number>();
+    this.territory?.factions.forEach((f, k) => { if (this.hiddenFactions.has(f.name)) ids.add(k); });
+    return ids;
+  }
+
+  /**
+   * Redraw for the visible factions: tints, shells, and the lore labels and highlights of their systems.
+   * Hidden factions keep their space (so neighbours don't spill into it) but draw nothing.
+   */
+  private applyFactionVisibility(): void {
+    const hidden = this.hiddenFactionIds();
+    this.hiddenLoreSys = new Set(this.legendGroups().filter((g) => this.hiddenFactions.has(g.key)).flatMap((g) => g.systems));
+    const d = this.data;
+    const lit: number[] = [];
+    if (this.lore) for (const sys of this.lore.entries.keys()) if (!this.hiddenLoreSys.has(sys)) lit.push(...d.systems[sys].members);
+    this.stars.setHighlighted(lit);
+    this.candidatesDirty = true; // rebuilds the lore labels
+    this.flightLabelsAt.set(Infinity, 0, 0);
+    this.owners = this.territory ? ownerColors(this.data, this.territory, hidden) : null;
     this.stars.setOwners(this.owners ?? new Float32Array(this.data.count * 4));
-    this.shells.build(this.territory);
+    this.shells.build(this.territory, hidden);
     this.markersDirty = true;
     this.renderLegend();
   }
 
+  /**
+   * Legend rows: each faction with lore systems, in the order the lore declares them, then the
+   * systems with no faction. `key` is what hiddenFactions stores (faction name, or UNALIGNED_KEY).
+   */
+  private legendGroups(): { key: string; name: string; color: string; systems: number[] }[] {
+    const pack = this.lore;
+    if (!pack) return [];
+    const groups = new Map<string, { key: string; name: string; color: string; systems: number[] }>();
+    for (const [k, f] of pack.factions) groups.set(k, { key: f.name, name: f.name, color: f.color, systems: [] });
+    const unaligned = { key: UNALIGNED_KEY, name: t('legend.unaligned'), color: UNALIGNED_COLOR, systems: [] as number[] };
+    for (const e of pack.entries.values()) (e.faction ? groups.get(e.faction)! : unaligned).systems.push(e.system);
+    return [...groups.values(), unaligned].filter((g) => g.systems.length);
+  }
+
+  /**
+   * Faction legend: the heading folds it away; each faction's swatch shows/hides it on the map (its
+   * territory and its systems' lore labels) and its name opens an alphabetical index of its systems.
+   * Systems with no faction get an "Unaligned" row that works the same way.
+   */
   private renderLegend(): void {
-    const terr = this.territory;
     const s = this.settings;
+    const groups = this.legendGroups();
     legendEl.replaceChildren();
-    legendEl.hidden = !terr || !s.legend || !(s.territoryTint || s.territoryDisk || s.territoryShells);
-    if (!terr || legendEl.hidden) return;
-    const h = document.createElement('h3');
-    h.textContent = t('legend.heading');
-    legendEl.appendChild(h);
-    terr.factions.forEach((f, k) => {
-      const claimed = terr.sites.filter((x) => x.faction === k).length;
-      if (!claimed) return;
+    legendEl.hidden = !s.legend || !groups.length;
+    if (legendEl.hidden) return;
+    legendEl.classList.toggle('collapsed', this.legendCollapsed);
+    const head = document.createElement('button');
+    head.className = 'legend-head';
+    head.textContent = `${t('legend.heading')} ${this.legendCollapsed ? '▸' : '▾'}`;
+    head.setAttribute('aria-expanded', String(!this.legendCollapsed));
+    head.title = t(this.legendCollapsed ? 'legend.expand' : 'legend.collapse');
+    head.addEventListener('click', () => { this.legendCollapsed = !this.legendCollapsed; this.renderLegend(); });
+    legendEl.appendChild(head);
+    if (this.legendCollapsed) return;
+
+    // Rows scroll under a fixed heading when there are many factions (or little screen).
+    const rows = document.createElement('div');
+    rows.className = 'legend-rows';
+    legendEl.appendChild(rows);
+    for (const g of groups) {
+      const hidden = this.hiddenFactions.has(g.key);
       const row = document.createElement('div');
-      row.className = 'faction';
-      row.style.setProperty('--c', `#${f.color.getHexString()}`);
-      row.textContent = f.name;
+      row.className = 'faction' + (hidden ? ' off' : '') + (g.key === UNALIGNED_KEY ? ' unaligned' : '');
+      row.style.setProperty('--c', g.color);
+
+      const swatch = document.createElement('button');
+      swatch.className = 'swatch';
+      swatch.setAttribute('role', 'switch');
+      swatch.setAttribute('aria-checked', String(!hidden));
+      swatch.setAttribute('aria-label', t('legend.toggleFaction', { name: g.name }));
+      swatch.title = swatch.getAttribute('aria-label')!;
+      swatch.addEventListener('click', () => {
+        if (hidden) this.hiddenFactions.delete(g.key);
+        else this.hiddenFactions.add(g.key);
+        this.saveView();
+        this.applyFactionVisibility();
+      });
+
+      const name = document.createElement('button');
+      name.className = 'name';
+      name.textContent = g.name;
+      name.title = t('legend.listSystems', { name: g.name });
+      name.addEventListener('click', () => {
+        // On phones the open list covers the map, so fold it away behind the modal.
+        if (isCompact()) { this.legendCollapsed = true; this.renderLegend(); }
+        this.openFactionModal(g);
+      });
+
       const n = document.createElement('span');
       n.className = 'sub';
-      n.textContent = t('legend.systems', { n: claimed });
-      row.appendChild(n);
-      legendEl.appendChild(row);
-    });
+      n.textContent = t('legend.systems', { n: g.systems.length });
+      row.append(swatch, name, n);
+      rows.appendChild(row);
+    }
+  }
+
+  /**
+   * Alphabetical index of a faction's systems in a large modal: grouped by first letter, filterable,
+   * each with its distance from the current location. Picking one focuses it and closes the modal.
+   */
+  private openFactionModal(f: { name: string; color: string; systems: number[] }): void {
+    const d = this.data;
+    const color = f.color;
+    const here = starPosition(d, d.systems[this.location].primary, new THREE.Vector3());
+    const p = new THREE.Vector3();
+    const focusSys = d.system[this.focus];
+    const items = f.systems
+      .map((sys) => ({
+        sys,
+        label: this.sysName(sys),
+        dist: starPosition(d, d.systems[sys].primary, p).distanceTo(here),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' }));
+
+    factionModal.style.setProperty('--c', color);
+    const title = factionModal.querySelector('h2')!;
+    title.textContent = f.name;
+    factionModal.querySelector('.count')!.textContent = t('legend.systems', { n: items.length });
+    const filter = factionModal.querySelector('input')!;
+    filter.value = '';
+    const list = factionModal.querySelector('.faction-index') as HTMLDivElement;
+
+    const render = () => {
+      const q = filter.value.trim().toLocaleLowerCase();
+      list.replaceChildren();
+      let letter = '';
+      let current: HTMLButtonElement | null = null;
+      let shown = 0;
+      for (const it of items) {
+        if (q && !it.label.toLocaleLowerCase().includes(q)) continue;
+        shown++;
+        // Letter headings (anything not A–Z, e.g. digits or Greek, goes under '#').
+        const first = it.label.charAt(0).toLocaleUpperCase();
+        const head = /[A-Z]/.test(first) ? first : '#';
+        if (head !== letter) {
+          letter = head;
+          const h = document.createElement('h3');
+          h.textContent = head;
+          list.appendChild(h);
+        }
+        const b = document.createElement('button');
+        const name = document.createElement('span');
+        name.textContent = it.label;
+        const sub = document.createElement('span');
+        sub.className = 'sub';
+        sub.textContent = it.sys === this.location ? t('labels.youAreHere') : formatDistance(it.dist, this.settings.units);
+        b.append(name, sub);
+        if (it.sys === focusSys) { b.classList.add('current'); current = b; }
+        b.addEventListener('click', () => {
+          factionModal.close();
+          this.focusOn(d.systems[it.sys].primary);
+        });
+        list.appendChild(b);
+      }
+      if (!shown) {
+        const none = document.createElement('p');
+        none.className = 'hint';
+        none.textContent = t('legend.noMatch');
+        list.appendChild(none);
+      }
+      return current;
+    };
+    filter.oninput = () => { render(); list.scrollTop = 0; };
+    filter.onkeydown = (e) => {
+      if (e.key === 'Enter') (list.querySelector('button') as HTMLButtonElement | null)?.click();
+    };
+    const current = render();
+    factionModal.showModal();
+    list.scrollTop = 0;
+    current?.scrollIntoView({ block: 'center' });
+    if (!isCompact()) filter.focus(); // don't pop the keyboard up on phones
   }
 
   private toast(msg: string): void {
@@ -1264,13 +1727,16 @@ class StarMap {
     u.uNearFade.value = 0;
     u.uTerritoryTint.value = 0;
     this.shells.group.visible = false;
-    u.uVisRadius.value = s.visibleRadius;
-    u.uRadarRadius.value = s.visibleRadius; // no radar dimming in flight
+    // Capped at the map radius in flight, around the ship: the edge of that sphere is the white wall ahead.
+    const flyVis = Math.min(s.visibleRadius, this.data.maxDist);
+    u.uVisRadius.value = flyVis;
+    u.uRadarRadius.value = flyVis; // no radar dimming in flight
     u.uMagLimit.value = s.magLimit;
     u.uUseColor.value = s.colour ? 1 : 0;
     u.uUseLum.value = s.luminosity ? 1 : 0;
     u.uSizeScale.value = s.starSize;
     this.planetRings.points.visible = false;
+    if (this.constellations) this.constellations.lines.visible = false; // not aberrated, so they'd drift off the stars
     this.updateSky();
     const su = this.streaks.material.uniforms;
     su.uStreak.value = s.streakLength * 2.5 * pose.speed * pose.speed * Math.max(0.3, s.flyBeta);
@@ -1334,7 +1800,7 @@ class StarMap {
         if (dist > R * 1.2) return;
         items.push({
           mag: d.absmag[star] + 5 * Math.log10(Math.max(dist, 0.01) / 10),
-          spec: { key: `fly-${sys}`, pos: p.clone(), world: new THREE.Vector3(), text: this.sysName(sys), cls: (this.loreStars.has(star) ? 'star lore' : 'star') + this.planetCls(sys), color: this.lore ? this.loreColor(sys) : undefined },
+          spec: { key: `fly-${sys}`, pos: p.clone(), world: new THREE.Vector3(), text: this.sysName(sys), cls: (this.loreStars.has(star) ? this.loreCls(this.lore!.entries.get(sys)!) : 'star') + this.planetCls(sys), color: this.lore ? this.loreColor(sys) : undefined },
         });
       };
       for (let i = 0; i < d.nNamed; i++) consider(i);
@@ -1569,11 +2035,19 @@ class StarMap {
     });
     details.appendChild(ol);
     routeEl.appendChild(details);
+    const actions = document.createElement('div');
+    actions.className = 'route-actions';
+    const copy = document.createElement('button');
+    copy.className = 'copy';
+    copy.textContent = t('route.copy');
+    copy.title = t('route.copyTitle');
+    copy.addEventListener('click', () => void this.copyRoute());
     const fly = document.createElement('button');
     fly.className = 'fly';
     fly.textContent = t('route.fly');
     fly.addEventListener('click', () => this.startFlight());
-    routeEl.appendChild(fly);
+    actions.append(copy, fly);
+    routeEl.appendChild(actions);
   }
 
   private resize(): void {

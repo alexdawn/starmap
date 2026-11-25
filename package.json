@@ -14,6 +14,8 @@
     "data:build-athyg": "python3 -I tools/build_stars.py data/raw/athyg_40.csv.gz --max-dist 100",
     "data:fetch-planets": "curl -L -o data/raw/exoplanets.csv 'https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query=select+pl_name,pl_letter,hostname,hd_name,hip_name,gaia_dr3_id,ra,dec,sy_dist,pl_rade,pl_bmasse,pl_bmassprov,pl_orbper,pl_orbsmax,pl_eqt,discoverymethod,disc_year+from+pscomppars+where+sy_dist<110+order+by+hostname,pl_letter&format=csv'",
     "data:sky": "python3 -I tools/build_sky.py data/raw/hyglike.csv.gz --map data/merged/merged_100pc.csv.gz",
+    "data:fetch-constellations": "curl -L -o data/raw/constellations_modern.json https://raw.githubusercontent.com/Stellarium/stellarium/master/skycultures/modern/index.json",
+    "data:constellations": "python3 -I tools/build_constellations.py data/raw/constellations_modern.json --sky data/raw/hyglike.csv.gz --map data/merged/merged_100pc.csv.gz",
     "data:build-small": "python3 tools/build_stars.py data/raw/hyglike.csv.gz --max-dist 20",
     "lore:fetch-alien": "tools/lore/fetch.sh alien",
     "lore:fetch-battletech": "tools/lore/fetch.sh battletech",

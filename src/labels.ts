@@ -12,6 +12,8 @@ export interface LabelSpec {
   centred?: boolean;
   /** Accent colour, exposed to CSS as --c (lore tags). */
   color?: string;
+  /** Decluttered like other free labels, but doesn't count towards (or stop at) the free-label cap. */
+  uncounted?: boolean;
   /** Multiplier for opacity, e.g. near-camera fade. Computed by the caller per frame. */
   alpha?: number;
 }
@@ -96,7 +98,7 @@ export class LabelLayer {
       used.add(spec.key);
       const alpha = spec.alpha ?? 1;
       this.v.copy(spec.world).project(camera);
-      if (alpha < 0.05 || this.v.z > 1 || this.v.z < -1 || (!spec.fixed && free >= maxFree)) {
+      if (alpha < 0.05 || this.v.z > 1 || this.v.z < -1 || (!spec.fixed && !spec.uncounted && free >= maxFree)) {
         this.hide(le);
         continue;
       }
@@ -123,7 +125,7 @@ export class LabelLayer {
         continue;
       }
       this.placed.push(rect);
-      if (!spec.fixed) free++;
+      if (!spec.fixed && !spec.uncounted) free++;
       le.el.style.transform = `translate3d(${x0.toFixed(1)}px, ${y0.toFixed(1)}px, 0)`;
       le.el.style.opacity = alpha.toFixed(2);
     }

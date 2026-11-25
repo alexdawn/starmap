@@ -52,8 +52,24 @@ good plan please implement
 * at some aspect ratios the star search looks a little weird when pushed to the top middle (problem is it is top middle of the right 2/3rds of the screen, and no borders align with either the left pane or the options drop down)
 * put the credits in the general options if screen is too small to show credits on map
 
+* option presets (built-ins + save your own, P cycles)
+* faction system alphabetical index list (click a faction name in the legend; opens a large filterable modal)
+* toggle each faction within the legend (click its swatch; heading folds the legend)
+* distant star labels also apply for the brightest nearby stars (the bright stars visible from earth)
+* option to show constellation lines but drawn in 3D so can see how arbitrary they are
+
+* draw distance now defaults to the full map span (stars reach ~141 pc, so ~340 pc with the edge fade), so the whole sphere is drawn from any focus; fly-throughs keep the 100 pc white wall
+* faction toggle also hides that faction's lore labels and highlights
+* unaligned lore systems get their own legend row, toggle and index; lore labels use faction colours (hollow ◇ when unaligned)
+* lore labels limited by distance and count, ranked by distance ÷ influence (capitals double)
+* options, preset and hidden factions remembered between visits; reset all options
+* copy link to this view (changed options + focus / route in the URL)
+* view the sky from Earth (E): sky preset, Sol hidden, camera zoomed into Sol; compass points kept without the disk
+* loading progress bar
+* keyboard shortcuts overlay (?)
+* copy route as text
+* μ Sgr (Polis) and other naked-eye stars with no usable parallax restored to the far sky layer and the constellation lines
+
 ## polish
 
-* star label filter for only habitable main sequence stars (also applies for disk highlights)
-* toggle each faction within the legend
-* get some common lore settings
+battle tech is even bigger than the 100pc area.

@@ -13,7 +13,7 @@ import { t } from './i18n';
  *
  *   # Sirius                          <- real star or system name (case-insensitive)
  *   name: New Avalon                  <- optional: rename it on the map
- *   tags: capital, shipyard           <- optional: highlight colour comes from the first tag
+ *   tags: capital, shipyard           <- optional: coloured chips in the lore panel
  *   faction: Terran Compact           <- optional: territory owner
  *   influence: 2                      <- optional: reach multiplier (default 1)
  *
@@ -44,7 +44,6 @@ export interface LorePack {
 }
 
 const PALETTE = ['#ffd166', '#06d6a0', '#ef476f', '#7aa2ff', '#c77dff', '#ff9f1c', '#2ec4b6', '#f15bb5'];
-const DEFAULT_COLOR = '#ffd166';
 
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
@@ -116,8 +115,17 @@ export function parseLore(text: string, data: StarData, source: string): LorePac
   return pack;
 }
 
+/** Colour for systems with no faction (labels, legend row). */
+export const UNALIGNED_COLOR = '#aab4c3';
+
+/** Map colour of a lore system: its faction's colour, or the neutral unaligned colour. (Tags keep their own colours as chips.) */
 export function entryColor(pack: LorePack, e: LoreEntry): string {
-  return (e.tags.length && pack.tagColors.get(e.tags[0])) || DEFAULT_COLOR;
+  return (e.faction && pack.factions.get(e.faction)?.color) || UNALIGNED_COLOR;
+}
+
+/** Label priority weight: influence, doubled for capitals. */
+export function entryWeight(e: LoreEntry): number {
+  return e.influence * (e.tags.includes('capital') ? 2 : 1);
 }
 
 /** A starter file listing the systems nearest the focus, for GMs to fill in. */

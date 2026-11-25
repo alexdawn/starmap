@@ -3,12 +3,13 @@ export type CompassMode = 'names' | 'degrees' | 'off';
 export type RadialMode = 'off' | 'plane' | 'direct';
 export type RoutePreference = 'distance' | 'jumps';
 export type ClearanceScale = 'none' | 'sqrt' | 'mass';
-export type LabelFilter = 'all' | 'habitable' | 'planets';
+export type LabelFilter = 'all' | 'habitable' | 'planets' | 'none';
 
 export interface Settings {
   // Master toggles
   overlays: boolean; // disk, stems, star disks, radial lines and star labels
   showSol: boolean; // always draw/label Sol, with a line and off-screen pointer to it
+  hideFocus: boolean; // hide the focused star and its labels (looking out from it, e.g. the sky from Earth)
   // Display
   colour: boolean;
   luminosity: boolean;
@@ -21,7 +22,9 @@ export interface Settings {
   landmarks: boolean; // notable objects beyond the map edge
   planetTags: boolean; // ring and label mark on stars with known exoplanets
   sky: boolean; // background layer: naked-eye stars beyond the map
-  skyLabels: boolean; // names of the brightest background stars
+  skyLabels: boolean; // names of the brightest stars as seen from Earth, in the map and beyond it
+  constellations: boolean; // constellation figures drawn between the stars' true 3D positions
+  constellationNames: boolean;
   // Range (all in parsecs)
   visibleRadius: number;
   radarRadius: number;
@@ -39,6 +42,8 @@ export interface Settings {
   radial: RadialMode;
   // Lore
   loreHighlights: boolean;
+  loreLabelRadius: number; // pc from the focus within which lore systems are labelled
+  maxLoreLabels: number; // nearest / most influential first
   // Territory (factions from lore)
   territoryReach: number; // pc reach of an influence-1 system
   legend: boolean; // faction legend panel
@@ -65,10 +70,20 @@ export interface Settings {
 
 export const PC_TO_LY = 3.26156;
 
-export function defaultSettings(maxDist: number): Settings {
+/**
+ * Draw distance that keeps every star drawn wherever the focus is: the map's widest span (twice the
+ * farthest star from Sol) divided by 0.85, since stars fade out over the last 15% (see stars.ts).
+ */
+export function fullDrawRadius(extent: number): number {
+  return Math.ceil((2 * extent) / 0.85 / 10) * 10;
+}
+
+/** `fullDraw`: the default draw distance (fullDrawRadius of the data). */
+export function defaultSettings(fullDraw: number): Settings {
   return {
     overlays: true,
     showSol: true,
+    hideFocus: false,
     colour: true,
     luminosity: true,
     starSize: 1,
@@ -81,7 +96,9 @@ export function defaultSettings(maxDist: number): Settings {
     planetTags: true,
     sky: true,
     skyLabels: true,
-    visibleRadius: Math.min(maxDist, 100),
+    constellations: false,
+    constellationNames: true,
+    visibleRadius: fullDraw,
     radarRadius: 5,
     labelRadius: 5,
     maxLabels: 40,
@@ -95,6 +112,8 @@ export function defaultSettings(maxDist: number): Settings {
     diskSize: 1,
     radial: 'off',
     loreHighlights: true,
+    loreLabelRadius: 30,
+    maxLoreLabels: 30,
     territoryReach: 3,
     legend: true,
     territoryTint: true,
@@ -130,4 +149,24 @@ export function nearAlpha(depth: number, camDist: number, nearFade: number): num
   const e0 = t * 0.35;
   const x = Math.min(1, Math.max(0, (depth - e0) / (t - e0)));
   return x * x * (3 - 2 * x);
+}
+
+const SETTINGS_KEY = 'starmap.settings.v1';
+
+/** Copy saved values onto `s` (known keys with the same type only, so old saves can't break anything). */
+export function loadSavedSettings(s: Settings): boolean {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return false;
+    const saved = JSON.parse(raw) as Record<string, unknown>;
+    const target = s as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(saved)) if (k in target && typeof v === typeof target[k]) target[k] = v;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function saveSettings(s: Settings): void {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* no storage */ }
 }

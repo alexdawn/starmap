@@ -58,7 +58,9 @@ def main():
         xk, yk, zk = ("x0", "y0", "z0") if "x0" in cols else ("x", "y", "z")
         for row in reader:
             mag, dist = fnum(row.get("mag")), fnum(row.get("dist"))
-            if mag is None or dist is None or mag > args.mag_limit or dist <= 0 or dist >= 100000:
+            # dist = 100000 is HYG's placeholder for "no usable parallax" (e.g. mu Sgr): the direction is still
+            # right, so such stars are kept and land at --far-cap like every other distant star.
+            if mag is None or dist is None or mag > args.mag_limit or dist <= 0:
                 continue
             if row.get("proper") == "Sol":
                 continue

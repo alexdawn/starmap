@@ -31,6 +31,16 @@
         <form method="dialog"><button class="close" data-i18n-aria="app.close">×</button></form>
         <div class="lore-content"></div>
       </dialog>
+      <dialog id="keys-modal" class="panel modal">
+        <form method="dialog"><button class="close" data-i18n-aria="app.close">×</button></form>
+        <div data-i18n-html="shortcuts.html"></div>
+      </dialog>
+      <dialog id="faction-modal" class="panel modal">
+        <form method="dialog"><button class="close" data-i18n-aria="app.close">×</button></form>
+        <div class="faction-head"><span class="swatch"></span><h2></h2><span class="count"></span></div>
+        <input type="search" data-i18n-placeholder="legend.filter" autocomplete="off" spellcheck="false" />
+        <div class="faction-index"></div>
+      </dialog>
       <div id="credits" data-i18n-html="app.creditsHtml"></div>
     </div>
     <script type="module" src="./src/main.ts"></script>

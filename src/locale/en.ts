@@ -9,6 +9,8 @@ export const en = {
   app: {
     title: 'Local Star Map',
     loading: 'Loading stars…',
+    loadingPercent: 'Loading stars… {pct}%',
+    loadingBytes: 'Loading stars… {mb} MB',
     loadError: 'Couldn’t load the star data: {error}',
     searchPlaceholder: 'Search stars…',
     close: 'Close',
@@ -18,7 +20,8 @@ export const en = {
       '<a href="https://doi.org/10.26093/cds/vizier" target="_blank" rel="noopener">VizieR, CDS</a>. ' +
       'Uses data from ESA <a href="https://www.cosmos.esa.int/gaia" target="_blank" rel="noopener">Gaia</a>, processed by ' +
       '<a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium" target="_blank" rel="noopener">DPAC</a>; also Hipparcos &amp; Tycho-2. ' +
-      'Exoplanets: <a href="https://exoplanetarchive.ipac.caltech.edu/" target="_blank" rel="noopener">NASA Exoplanet Archive</a>.',
+      'Exoplanets: <a href="https://exoplanetarchive.ipac.caltech.edu/" target="_blank" rel="noopener">NASA Exoplanet Archive</a>. ' +
+      'Constellation figures: <a href="https://github.com/Stellarium/stellarium/tree/master/skycultures/modern" target="_blank" rel="noopener">Stellarium</a> (CC BY-SA 4.0).',
   },
 
   info: {
@@ -66,6 +69,10 @@ export const en = {
     fromTo: '{from} → {to}',
     off: 'Auto-plotting is off: press Route to, or turn it on in Options → Routing.',
     plotting: 'Plotting route…',
+    copy: 'Copy',
+    copyTitle: 'Copy the route as text',
+    copyHeader: 'Route {from} → {to}: {jumps}, {total}',
+    copyLine: '{n}. {name} (+{dist})',
     jumps: { one: '1 jump', other: '{n} jumps' },
     summary: '{jumps} · {total} · longest {longest}',
     waypoints: 'Waypoints',
@@ -120,12 +127,41 @@ export const en = {
   legend: {
     heading: 'Factions',
     systems: { one: '1 system', other: '{n} systems' },
+    collapse: 'Hide the faction list',
+    expand: 'Show the faction list',
+    toggleFaction: 'Show or hide {name} on the map',
+    unaligned: 'Unaligned',
+    listSystems: 'List the systems of {name}',
+    filter: 'Filter systems…',
+    noMatch: 'No systems match.',
+  },
+
+  presets: {
+    custom: 'Custom',
+    builtin: {
+      default: 'Default',
+      clean: 'Clean',
+      survey: 'Wide survey',
+      earthSky: 'Sky from Earth',
+      planets: 'Planet hunting',
+      campaign: 'Campaign',
+    },
+    user: '★ {name}',
+    applied: 'View: {name}',
+    saved: 'Saved preset "{name}"',
+    deleted: 'Deleted preset "{name}"',
+    needName: 'Type a name for the preset first',
+    cantDelete: 'Built-in presets can\'t be deleted',
   },
 
   toast: {
     loreLoaded: { one: 'Loaded {title}: 1 system', other: 'Loaded {title}: {n} systems' },
     loreNotFound: '{message} · not found: {names}',
     loreCleared: 'Cleared all lore. Pick a file under Options → Lore to bring it back.',
+    reset: 'Options reset to defaults',
+    linkCopied: 'Link to this view copied',
+    routeCopied: 'Route copied',
+    copyFailed: 'Couldn’t copy (the browser blocked the clipboard)',
   },
 
   options: {
@@ -147,6 +183,15 @@ export const en = {
       overlays: 'Show overlays (O)',
       showSol: 'Always show Sol',
       returnToSol: 'Return to Sol (S)',
+      viewFromEarth: 'View the sky from Earth (E)',
+      copyLink: 'Copy link to this view',
+      shortcuts: 'Keyboard shortcuts (?)',
+      reset: 'Reset all options',
+      hideFocus: 'Hide the focused star',
+      preset: 'Preset (P cycles)',
+      presetName: 'New preset name',
+      savePreset: 'Save current view as preset',
+      deletePreset: 'Delete this preset',
     },
     display: {
       colour: 'Star colours',
@@ -161,11 +206,14 @@ export const en = {
       labelAll: 'All',
       labelHabitable: 'Habitable (F–K dwarfs)',
       labelPlanets: 'With planets',
+      labelNone: 'None',
       features: 'Clusters',
       landmarks: 'Distant landmarks',
       planetTags: 'Tag planet hosts',
       sky: 'Background sky (>100 pc)',
-      skyLabels: 'Background star names',
+      skyLabels: 'Bright star names (from Earth)',
+      constellations: 'Constellations (3D)',
+      constellationNames: 'Constellation names',
     },
     range: {
       scale: 'Scale all',
@@ -219,6 +267,8 @@ export const en = {
       none: 'None',
       loadedFile: 'Loaded: {name}',
       highlights: 'Highlight lore systems',
+      labelRadius: 'Label lore within (pc)',
+      maxLabels: 'Max lore labels',
       help: 'Lore format help…',
       load: 'Load lore file…',
       template: 'Download template',
@@ -236,8 +286,31 @@ export const en = {
 
   loreTemplate: {
     title: 'My Campaign',
-    comment: '<!-- One "# Name" section per system. Optional "name:" renames it on the map, "tags:" highlights it. -->',
+    comment: '<!-- One "# Name" section per system. Optional "name:" renames it on the map, "tags:" adds coloured chips, "faction:" colours its label and claims territory. -->',
     body: 'Describe this system…',
+  },
+
+  shortcuts: {
+    html: `<h2>Keyboard shortcuts</h2>
+<dl class="keys">
+  <dt><kbd>S</kbd> / <kbd>Home</kbd></dt><dd>Return to Sol</dd>
+  <dt><kbd>E</kbd></dt><dd>View the sky from Earth</dd>
+  <dt><kbd>/</kbd></dt><dd>Search stars</dd>
+  <dt><kbd>M</kbd> / double-click</dt><dd>Jump here (move your location to the focus)</dd>
+  <dt><kbd>F</kbd></dt><dd>Fly the route (again to stop)</dd>
+  <dt><kbd>Esc</kbd></dt><dd>Stop flying, close dialogs</dd>
+  <dt><kbd>P</kbd> / <kbd>Shift</kbd>+<kbd>P</kbd></dt><dd>Next / previous view preset</dd>
+  <dt><kbd>O</kbd></dt><dd>Show or hide overlays</dd>
+  <dt><kbd>H</kbd></dt><dd>Show or hide the options panel</dd>
+  <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Page through the options (when focused)</dd>
+  <dt><kbd>?</kbd></dt><dd>This list</dd>
+</dl>
+<h3>Mouse and touch</h3>
+<dl class="keys">
+  <dt>Drag</dt><dd>Orbit the focused star</dd>
+  <dt>Scroll / pinch</dt><dd>Zoom</dd>
+  <dt>Click / tap a star</dt><dd>Focus it and plot a route</dd>
+</dl>`,
   },
 
   loreHelp: {
@@ -265,10 +338,13 @@ The first colony. **Bold**, *italic*,
   <li><b><code># Name</code></b> starts a system. Use any star or system name from the map (search to check),
     or a Gaia id such as <code># Gaia DR3 1234567890</code>. Headings that don’t match are listed when the file loads.</li>
   <li><b><code>name:</code></b> renames the system everywhere: labels, search and routes.</li>
-  <li><b><code>tags:</code></b> comma-separated. The first tag’s colour is the highlight; tags without a colour get one automatically.</li>
+  <li><b><code>tags:</code></b> comma-separated, shown as coloured chips in the lore panel; tags without a colour get one automatically.
+    A <code>capital</code> tag doubles the system’s label priority.</li>
   <li><b><code>faction:</code></b> who controls the system. Territory spreads around claimed systems
-    (Options → Territory) and borders fall where neighbouring factions’ influence balances.</li>
-  <li><b><code>influence:</code></b> reach multiplier, default 1. Reach = influence × <i>Reach per influence</i> (3 pc by default).</li>
+    (Options → Territory) and borders fall where neighbouring factions’ influence balances. Labels take the faction’s colour;
+    systems without a faction get a hollow ◇ and an <i>Unaligned</i> row in the legend.</li>
+  <li><b><code>influence:</code></b> reach multiplier, default 1. Reach = influence × <i>Reach per influence</i> (3 pc by default).
+    Higher influence also wins label space.</li>
 </ul>
 <h3>Body Markdown</h3>
 <ul>

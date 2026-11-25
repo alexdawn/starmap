@@ -68,13 +68,13 @@ export function buildTerritory(data: StarData, pack: LorePack | null, baseReach:
   return { factions, sites, maxReach, ownerOfStar };
 }
 
-/** Per-star RGBA (alpha = owned) for tinting stars and markers. */
-export function ownerColors(data: StarData, t: Territory | null): Float32Array {
+/** Per-star RGBA (alpha = owned) for tinting stars and markers; hidden factions are left untinted. */
+export function ownerColors(data: StarData, t: Territory | null, hidden: ReadonlySet<number> = new Set()): Float32Array {
   const out = new Float32Array(data.count * 4);
   if (!t) return out;
   for (let i = 0; i < data.count; i++) {
     const f = t.ownerOfStar[i];
-    if (f < 0) continue;
+    if (f < 0 || hidden.has(f)) continue;
     const c = t.factions[f].color;
     out.set([c.r, c.g, c.b, 1], i * 4);
   }
@@ -87,7 +87,7 @@ export const MAX_DISK_SITES = 64;
 
 export const diskTerritoryGlsl = /* glsl */ `
 uniform vec4 uSites[${MAX_DISK_SITES}];   // xyz world position, w = reach²
-uniform vec4 uSiteInfo[${MAX_DISK_SITES}]; // rgb faction colour, a = faction index
+uniform vec4 uSiteInfo[${MAX_DISK_SITES}]; // rgb faction colour, a = faction index (negative: hidden)
 uniform int uSiteCount;
 uniform float uTerritory;
 
@@ -106,6 +106,8 @@ vec4 territoryAt(vec3 p) {
   if (bi < 0) return vec4(0.0);
   vec4 info = uSiteInfo[0];
   for (int i = 0; i < ${MAX_DISK_SITES}; i++) { if (i == bi) info = uSiteInfo[i]; }
+  // Hidden factions still claim their space (so others don't spill into it), but draw nothing.
+  if (info.a < 0.0) return vec4(0.0);
   // Best score among *other* factions (sites of the same faction don't form a border).
   float other = 1e9;
   for (int i = 0; i < ${MAX_DISK_SITES}; i++) {
@@ -133,7 +135,9 @@ export function diskTerritoryUniforms() {
 }
 
 /** Load the sites nearest the disk (by how far inside the disk their reach extends) into the uniforms. */
-export function updateDiskSites(u: ReturnType<typeof diskTerritoryUniforms>, t: Territory | null, center: THREE.Vector3, radius: number): void {
+export function updateDiskSites(
+  u: ReturnType<typeof diskTerritoryUniforms>, t: Territory | null, center: THREE.Vector3, radius: number, hidden: ReadonlySet<number> = new Set(),
+): void {
   if (!t) { u.uSiteCount.value = 0; return; }
   const cand = t.sites
     .map((s) => ({ s, gap: s.pos.distanceTo(center) - Math.sqrt(s.r2) }))
@@ -143,7 +147,7 @@ export function updateDiskSites(u: ReturnType<typeof diskTerritoryUniforms>, t: 
   cand.forEach(({ s }, k) => {
     u.uSites.value[k].set(s.pos.x, s.pos.y, s.pos.z, s.r2);
     const c = t.factions[s.faction].color;
-    u.uSiteInfo.value[k].set(c.r, c.g, c.b, s.faction);
+    u.uSiteInfo.value[k].set(c.r, c.g, c.b, hidden.has(s.faction) ? -1 - s.faction : s.faction);
   });
   u.uSiteCount.value = cand.length;
 }
@@ -203,7 +207,8 @@ export class TerritoryShells {
   private readonly materials: THREE.ShaderMaterial[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
 
-  build(t: Territory | null): void {
+  /** Hidden factions keep their place in the diagram (clipping others) but get no surfaces. */
+  build(t: Territory | null, hidden: ReadonlySet<number> = new Set()): void {
     this.group.clear();
     for (const m of this.materials) m.dispose();
     for (const g of this.geometries) g.dispose();
@@ -251,17 +256,21 @@ export class TerritoryShells {
     const colour = (k: number) => t.factions[sites[k].faction].color;
 
     sites.forEach((s, a) => {
+      const shown = !hidden.has(s.faction);
       // Outer surface of the bubble (seen from outside in its own colour).
-      const mesh = new THREE.Mesh(sphere, material(colour(a), colour(a), a, false, nbrs[a]));
-      mesh.position.copy(s.pos);
-      mesh.scale.setScalar(r[a]);
-      mesh.renderOrder = 6;
-      this.group.add(mesh);
+      if (shown) {
+        const mesh = new THREE.Mesh(sphere, material(colour(a), colour(a), a, false, nbrs[a]));
+        mesh.position.copy(s.pos);
+        mesh.scale.setScalar(r[a]);
+        mesh.renderOrder = 6;
+        this.group.add(mesh);
+      }
 
       // Borders with rival factions: the power plane between two overlapping sites, as a disc
       // covering the lens where both reach (|p − a|² − r_a² = |p − b|² − r_b² < 0).
       for (const b of nbrs[a]) {
-        if (b < a || sites[b].faction === s.faction) continue;
+        const bShown = !hidden.has(sites[b].faction);
+        if (b < a || sites[b].faction === s.faction || (!shown && !bShown)) continue;
         const u = new THREE.Vector3().subVectors(sites[b].pos, s.pos);
         const D = u.length();
         u.divideScalar(D);
@@ -271,7 +280,9 @@ export class TerritoryShells {
         const clip = [...new Set([...nbrs[a], ...nbrs[b]])].filter((k) => k !== a && k !== b)
           .sort((k, l) => sites[k].pos.distanceTo(s.pos) - sites[l].pos.distanceTo(s.pos));
         // Normal points from a to b: from b's side you see a's wall in a's colour, and vice versa.
-        const plane = new THREE.Mesh(disc, material(colour(a), colour(b), a, true, clip));
+        // Against a hidden faction, the visible side's colour shows from both sides.
+        const front = shown ? colour(a) : colour(b), back = bShown ? colour(b) : colour(a);
+        const plane = new THREE.Mesh(disc, material(front, back, a, true, clip));
         plane.position.copy(s.pos).addScaledVector(u, along);
         plane.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), u);
         plane.scale.setScalar(Math.sqrt(rho2) * 1.01);

@@ -12,6 +12,7 @@ attribute float absmag;
 uniform vec3 uFocus;
 uniform vec3 uSol;
 uniform float uShowSol;
+uniform float uHideFocus;
 uniform float uVisRadius;
 uniform float uRadarRadius;
 uniform float uMagLimit;
@@ -55,6 +56,8 @@ void main() {
     a *= mix(1.0, 0.55, smoothstep(uRadarRadius, uRadarRadius * 2.0, dF));
     a *= nearAlpha(depth);
   }
+
+  if (isFocus && uHideFocus > 0.5) a = 0.0; // looking out from the focus
 
   float px = uSizeScale * s * 0.05 * uViewScale / depth;
   float boost = dopplerBoost(D);
@@ -107,6 +110,7 @@ export class StarField {
         uTerritoryTint: { value: 0 },
         uSol: { value: new THREE.Vector3(data.positions[0], data.positions[1], data.positions[2]) },
         uShowSol: { value: 1 },
+        uHideFocus: { value: 0 },
         uVisRadius: { value: 20 },
         uRadarRadius: { value: 5 },
         uMagLimit: { value: 20 },

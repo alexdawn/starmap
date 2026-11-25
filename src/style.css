@@ -133,7 +133,10 @@ html, body {
 #route li:hover span:first-child { text-decoration: underline; text-decoration-color: #ffb347; }
 #route li .sub { margin-left: 6px; color: var(--muted); font-size: 11px; }
 
-#route .fly { margin-top: 8px; width: 100%; padding: 5px; cursor: pointer; font: inherit; color: #1a1205; background: #ffb347; border: 0; border-radius: 4px; font-weight: 600; }
+#route .route-actions { display: flex; gap: 6px; margin-top: 8px; }
+#route .copy { flex: none; padding: 5px 10px; cursor: pointer; font: inherit; color: var(--text); background: rgba(76, 195, 239, 0.12); border: 1px solid var(--border); border-radius: 4px; }
+#route .copy:hover { background: rgba(76, 195, 239, 0.25); }
+#route .fly { flex: 1; width: 100%; padding: 5px; cursor: pointer; font: inherit; color: #1a1205; background: #ffb347; border: 0; border-radius: 4px; font-weight: 600; }
 #route .fly:hover { background: #ffc46b; }
 
 #lore { padding: 10px 12px; overflow-y: auto; min-height: 80px; flex: 1 1 auto; }
@@ -158,6 +161,7 @@ html, body {
 .label.lore .name { color: var(--c, #ffd166); font-weight: 600; }
 .label.lore .name::before { content: '◆'; position: absolute; left: -15px; top: 50%; transform: translateY(-50%); font-size: 9px; }
 .label.lore { padding-left: 0; }
+.label.lore.unaligned .name::before { content: '◇'; }
 /* Stars with known exoplanets: a small ring after the name, matching the ring drawn on the map. */
 .label.planets .name::after { content: '◯'; color: var(--planet); font-size: 8px; margin-left: 4px; vertical-align: 2px; }
 /* Naked-eye stars beyond the map: not selectable, so kept quieter than map stars. */
@@ -171,12 +175,38 @@ html, body {
 #flight-hud button { margin-top: 6px; font: inherit; color: var(--text); background: rgba(76, 195, 239, 0.15); border: 1px solid var(--border); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
 body.flying #side, body.flying #search, body.flying .lil-gui.lil-root { display: none; }
 
-#legend { right: 12px; bottom: 44px; padding: 8px 12px; min-width: 160px; }
+#legend { right: 12px; bottom: 44px; padding: 8px 12px; min-width: 180px; max-width: 280px; max-height: calc(100% - 120px); display: flex; flex-direction: column; }
 #legend[hidden] { display: none; }
-#legend h3 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#legend button { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+#legend .legend-head { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+#legend.collapsed .legend-head { margin: 0; }
+#legend .legend-rows { overflow-y: auto; min-height: 0; flex: 0 1 auto; }
+#legend .legend-head:hover { color: var(--text); }
 #legend .faction { display: flex; align-items: center; gap: 6px; padding: 1px 0; }
-#legend .faction::before { content: ''; width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
-#legend .sub { margin-left: auto; padding-left: 10px; color: var(--muted); font-size: 11px; }
+#legend .faction .swatch { flex: none; width: 12px; height: 12px; border-radius: 2px; background: var(--c); border: 1px solid var(--c); }
+#legend .faction.off .swatch { background: transparent; }
+#legend .faction.unaligned .swatch { transform: rotate(45deg) scale(0.75); } /* matches the hollow ◇ on its labels */
+#legend .faction.off .name { opacity: 0.5; text-decoration: line-through; }
+#legend .faction .name:hover { text-decoration: underline; }
+
+#faction-modal { width: min(1000px, calc(100% - 24px)); height: min(820px, calc(100% - 48px)); max-height: none; overflow: hidden; display: none; flex-direction: column; gap: 10px; }
+#faction-modal[open] { display: flex; }
+#faction-modal .faction-head { display: flex; align-items: baseline; gap: 10px; padding-right: 32px; }
+#faction-modal .faction-head .swatch { flex: none; width: 14px; height: 14px; border-radius: 3px; background: var(--c); align-self: center; }
+#faction-modal .faction-head h2 { margin: 0; color: var(--c); }
+#faction-modal .faction-head .count { color: var(--muted); font-size: 12px; }
+#faction-modal input { width: 100%; padding: 6px 8px; font: inherit; font-size: 14px; color: var(--text); background: rgba(76, 195, 239, 0.08); border: 1px solid var(--border); border-radius: 4px; outline: none; }
+#faction-modal input:focus { border-color: var(--radar); }
+#faction-modal .faction-index { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); align-content: start; gap: 1px 12px; padding-right: 4px; }
+#faction-modal .faction-index h3 { grid-column: 1 / -1; margin: 10px 0 2px; padding-bottom: 2px; border-bottom: 1px solid var(--border); color: var(--c); font-size: 13px; }
+#faction-modal .faction-index h3:first-child { margin-top: 0; }
+#faction-modal .faction-index button { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 3px 6px; border: 0; border-radius: 3px; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+#faction-modal .faction-index button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#faction-modal .faction-index button:hover, #faction-modal .faction-index button:focus-visible { background: rgba(76, 195, 239, 0.18); outline: none; }
+#faction-modal .faction-index button.current { color: #fff; font-weight: 600; background: rgba(76, 195, 239, 0.1); }
+#faction-modal .faction-index .sub { flex: none; color: var(--muted); font-size: 11px; }
+#faction-modal .faction-index .hint { grid-column: 1 / -1; color: var(--muted); }
+.label.constellation { color: #8ea6d6; opacity: 0.6; font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; }
 body.flying #legend, body.flying #credits { display: none; }
 
 #toast { left: 50%; bottom: 40px; transform: translateX(-50%); padding: 8px 14px; opacity: 0; pointer-events: none; transition: opacity 0.3s; max-width: calc(100% - 24px); }
@@ -194,7 +224,13 @@ body.flying #legend, body.flying #credits { display: none; }
 .options-credits { display: none; padding: 6px var(--padding, 4px) 8px; font-size: 11px; line-height: 1.4; color: var(--muted); }
 .options-credits a { color: var(--radar); }
 
-#loading { position: fixed; inset: 0; display: grid; place-items: center; color: var(--muted); }
+#loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); }
+#loading .bar { width: min(260px, 60vw); height: 4px; border-radius: 2px; background: rgba(76, 195, 239, 0.15); overflow: hidden; }
+#loading .bar::after { content: ''; display: block; height: 100%; width: var(--p, 0%); background: var(--radar); transition: width 0.15s; }
+#keys-modal .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+#keys-modal dt { white-space: nowrap; color: var(--muted); }
+#keys-modal dd { margin: 0; }
+#keys-modal kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: rgba(76, 195, 239, 0.08); color: var(--text); font: inherit; font-size: 12px; text-align: center; }
 
 .lil-gui.lil-root { --background-color: var(--panel); --title-background-color: rgba(10, 40, 60, 0.9); --number-color: var(--radar); --focus-color: rgba(76, 195, 239, 0.3); }
 
@@ -215,7 +251,7 @@ body.flying #legend, body.flying #credits { display: none; }
 
 /* Phones, portrait or landscape. Keep in sync with COMPACT_QUERY in main.ts. */
 @media (max-width: 700px), (max-height: 500px) {
-  :root { --options-w: 140px; } /* closed Options button: just its title; the open panel goes full-screen */
+  :root { --options-w: 140px; --options-h: 36px; } /* closed Options button: just its title; the open panel goes full-screen */
   .lil-gui.lil-root.lil-auto-place { top: 8px; right: 8px; width: var(--options-w); border-radius: 6px; overflow: hidden; }
   #credits { display: none; } /* shown on the General options page instead */
   .options-credits { display: block; }
@@ -234,7 +270,15 @@ body.flying #legend, body.flying #credits { display: none; }
   #route { padding: 6px 10px; }
   #route h3 { display: none; }
   #route .fly { padding: 7px; }
-  #legend { display: none; }
+  /* Legend: a chip under the Options button (same width), opening downwards into a scrolling list. */
+  #legend { top: calc(8px + var(--options-h) + 8px); right: 8px; bottom: auto; min-width: 0; width: var(--options-w); max-width: none;
+    max-height: calc(45% - var(--options-h) - 24px); padding: 0; border-radius: 6px; }
+  #legend:not(.collapsed) { width: min(280px, calc(100% - 16px)); }
+  #legend .legend-head { width: 100%; height: var(--options-h); padding: 0 10px; margin: 0; }
+  #legend .legend-rows { padding: 0 10px 6px; }
+  #legend .faction { gap: 10px; min-height: 36px; }
+  #legend .faction .swatch { width: 22px; height: 22px; border-radius: 4px; }
+  #legend .faction .name { flex: 1; min-width: 0; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Options fill the screen, with the map kept as a live preview window. */
   body.options-open { --preview-h: 34vh; }
@@ -263,6 +307,7 @@ body.flying #legend, body.flying #credits { display: none; }
   /* Search sits under the info/route column, sharing its left edge and width. */
   #side { top: 8px; left: 8px; width: 300px; max-height: calc(100% - 70px); }
   #search { left: 8px; bottom: 8px; top: auto; width: 300px; }
+  #legend { max-height: calc(100% - var(--options-h) - 32px); }
   body.options-open { --preview-w: 40vw; }
   body.options-open #scene, body.options-open #labels { width: var(--preview-w); height: calc(100% - 16px); }
   body.options-open .lil-gui.lil-root { top: 8px; left: calc(var(--preview-w) + 16px); }
